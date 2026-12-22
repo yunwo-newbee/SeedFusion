@@ -471,7 +471,7 @@ typedef struct {
     const NupTitle *nup_title;
     bool owns_nup;
     int index;
-    char name[96], file[16];
+    char name[160], file[16];
     bool take;
     uint8_t sha[32];
 } NewPack;

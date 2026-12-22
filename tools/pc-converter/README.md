@@ -1,16 +1,20 @@
-# PC 端转换器 · SeedFusion PC 转换器 v1.4（独立版，内置 Python）
+# PC 端转换器 · SeedFusion PC 转换器 v1.5（独立版，内置 Python）
 
 把 `.nup` 包（或已解包的明文 dump）**在电脑上**转成 SeedFusion / SeedSwap 能跑的游戏目录，
-省掉「在主机上转几个小时」这一步：
+省掉「在主机上转几个小时」这一步；`.nup` 自带的 DLC（add-on content）也会在 PC 上直接内置进游戏目录：
 
 ```
 games/<title id>/
-    exefs.nsp      代码镜像（宿主 NPDM + 游戏 META）
-    romfs.bin      游戏数据（标准 RomFS 镜像，边解压边写）
-    game.ini       库信息（名字 / 发行商 / 版本）
+    exefs.nsp      代码镜像（宿主 NPDM + 游戏 META；有 DLC 时已修补挂载代码）
+    romfs.bin      游戏数据（标准 RomFS 镜像，边解压边写；.nup 自带 DLC 追加在 __aoc/）
+    exefs-nodlc.nsp  有内置 DLC 时生成的无 DLC 代码备份（保留，主机端移除 DLC 会用到）
+    game.ini       库信息（名字 / 发行商 / 版本 / DLC 记录）
     control.nacp   有就带上
     icon.jpg       有就带上（自动缩到 256×256）
 ```
+
+例如 Super Mario Party Jamboree：本体约 5.79G + 内置 DLC 约 7.38G → 转换结果约 13.2G，
+不会再只转出 5.79G。
 
 转完把整个 `games` 拷到卡上或盘上：
 
@@ -27,12 +31,13 @@ games/<title id>/
 
 ## 环境（脱离环境，自带 Python）
 
-Release 里的 `SeedFusion-PC-Converter-v1.4.zip` 解压后是一个完整文件夹：
+Release 里的 `SeedFusion-PC-Converter-v1.5.zip` 解压后是一个完整文件夹：
 
 ```
-SeedFusion-PC-Converter-v1.4/
+SeedFusion-PC-Converter-v1.5/
     启动转换器.bat          ← 双击这个启动图形界面
     SeedSwap转换器.pyw      ← 转换器本体（纯 Python 标准库）
+    SeedFusion-DLC-Tool.exe ← 内置 .nup 自带 DLC 的小工具（源码见 ../pc-dlc-helper）
     使用说明.txt
     python/                 ← 内置 Python 3.15.2 运行时（含 tkinter、compression.zstd、Pillow）
 ```
@@ -73,6 +78,7 @@ python\python.exe "SeedSwap转换器.pyw" --dump D:\dump\game --out-root E:\ --l
 
 ## 版本记录
 
+- **v1.5**：支持 `.nup` 自带 DLC 内置到 `romfs.bin/__aoc/` 并同步修补 `exefs.nsp`（新增 `SeedFusion-DLC-Tool.exe`，与主机端 `dlc_game.c` / `aoc.c` 同源代码）；空间检查计入 DLC。
 - **v1.4**：取消 NX2-FLOW 相关功能（只输出标准游戏目录，不生成 `exefs/` 解包目录）；脱离环境，自带 Python 3.15.2 运行时（内置在压缩包的 `python/` 下）。
 - **v1.3**：曾加入“解压 exefs.nsp 以适配 nx2-flow”选项——已废弃/取消。
 - **v1.2**：对齐 SeedSwap 1.11.0 的 `.nup` 读取规则（共享文件项、未使用目录、目录 count 修复与目录树校验）。
@@ -89,7 +95,7 @@ python\python.exe "SeedSwap转换器.pyw" --dump D:\dump\game --out-root E:\ --l
 ## 做不到的事（和主机端一致）
 
 - 不做主机侧的 compat 补丁和 fixes / compat_words（PC 端没有对应补丁表）。
-- 不拆 DLC 目录（`.nup` 里的 addon 不会单独变成 dlc 目录）。
+- 不拆 DLC 目录；`.nup` 自带的 addon 会内置进游戏目录的 `romfs.bin`（v1.5+），单独下载的 NSP DLC 仍需在主机端「添加 DLC」。
 - 不解密：加密包先解包。
 - 「添加进主页」仍然要在主机上做。
 - 不支持 NX2-FLOW 的模块/目录结构（`exefs/` 解包目录、`romfs.map` 等）。

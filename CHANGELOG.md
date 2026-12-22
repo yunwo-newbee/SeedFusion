@@ -1,5 +1,14 @@
 ﻿# 更新日志 / Changelog
 
+## v1.0.6 (2026-12-22) — 修复 .nup 自带 DLC 漏装（Switch 端 + PC 转换器 v1.5）
+
+- 修复 SeedMTP 流式转换 `.nup`（“分包转”/Add Home）时，内置 DLC 因早期分块已被删除而重新识别 `.nup` 失败、被当作非 NSP 跳过的问题。Super Mario Party Jamboree 这类自带 DLC 的 `.nup` 现在会完整转出约 13.2G（本体 5.79G + DLC 7.38G），不再只剩 5.79G。
+- 计划阶段把 `.nup` 内置 add-on 的 romfs 大小计入转换所需空间；检测到内置 DLC 时保留流式分块，待 base 转换和 DLC 追加完成后再释放分块，避免占用双份空间。
+- 修复 Add Home 流程在转换完成后仍持有全部分块就复制 HOME NCA 的情况：传输结束后先释放分块，再安装到主页。
+- 把 `NewPack.name` 从 96 字节扩到 160 字节，避免长文件名在日志里被截断成 `... [FIXED].` 误导排查。
+- **PC 转换器 v1.5**：同步支持 `.nup` 自带 DLC——基础转换后调用新增的 `SeedFusion-DLC-Tool.exe`（与主机端 `dlc_game.c`/`aoc.c` 同源代码），把 DLC 追加进 `romfs.bin` 的 `__aoc/` 并修补 `exefs.nsp`，输出与 Switch 端一致的完整游戏目录；已用 Jamboree 实测输出 13,168,938,780 字节的 `romfs.bin`（与主机端结果一致）。
+- 同版 Release 提供三个文件：`SeedFusion-v1.0.6.zip`（Switch NRO）、`SeedFusion-PC-Converter-v1.5.zip`（Windows PC 转换器）、`kaiHEN-20261219.1-nx2fork-main.zip`（需覆盖官方 20261219.1 的 `hen/main` 与 `ro/main`）。
+
 ## v1.0.5 (2026-12-22) — 在 v1.0.4 基础上新增 Over USB「Add Home」安装
 
 - 在 v1.0.4 对齐版基础上新增 MTP 投递盘：`Add Home (SD)` 与 `Add Home (Internal)`，对应本机收件箱 `SD:/switch/seedswap/inbox/addhome-sd|addhome-nand`。

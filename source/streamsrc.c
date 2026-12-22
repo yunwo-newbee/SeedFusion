@@ -33,6 +33,7 @@ struct StreamSrc {
     char base[64];
     uint64_t del_before;
     uint64_t dropped;
+    bool keep_all;
     char err[160];
 };
 
@@ -43,6 +44,10 @@ static void chunk_path(StreamSrc *s, uint64_t idx, char *out, size_t n) {
 /* Bytes of this package that are still on the card and will be deleted once
  * they have been read: the converter may count them as available room. */
 static void bonus_update(StreamSrc *s) {
+    if (s->keep_all) {
+        plat_set_free_bonus(0);
+        return;
+    }
     const uint64_t live = s->written > s->dropped ? s->written - s->dropped : 0;
     plat_set_free_bonus((int64_t)live);
 }
@@ -116,6 +121,14 @@ StreamSrc *stream_new_pooled(uint64_t size, uint64_t pin, uint64_t window) {
     mutexInit(&s->m);
     condvarInit(&s->cv);
     return s;
+}
+
+void stream_keep_all(StreamSrc *s) {
+    if (!s || !s->spill) return;
+    mutexLock(&s->m);
+    s->keep_all = true;
+    plat_set_free_bonus(0);
+    mutexUnlock(&s->m);
 }
 
 /* Deletes every chunk still on the card. */
@@ -253,6 +266,10 @@ static int spill_push(StreamSrc *s, uint64_t off, const void *buf, size_t n) {
 static void spill_drop(StreamSrc *s) {
     uint64_t kill_from, kill_to = 0, written_now = 0;
     mutexLock(&s->m);
+    if (s->keep_all) {
+        mutexUnlock(&s->m);
+        return;
+    }
     const uint64_t want = s->cov > SPILL_MARGIN ? (s->cov - SPILL_MARGIN) / SPILL_CHUNK : 0;
     kill_from = s->del_before;
     written_now = s->written;

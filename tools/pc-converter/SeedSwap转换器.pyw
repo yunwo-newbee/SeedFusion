@@ -6,7 +6,7 @@
 
     games/<title id>/
         exefs.nsp      代码镜像（宿主 NPDM + 游戏 META 字段）
-        romfs.bin      游戏数据（标准 RomFS 镜像）
+        romfs.bin      游戏数据（标准 RomFS 镜像；.nup 自带的 DLC 会追加进 __aoc/ 并同步修补代码）
         game.ini       库信息
         control.nacp   可选
         icon.jpg       可选（256x256）
@@ -85,7 +85,7 @@ AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 AAAAAAAAAAA=
 """)
 
-VERSION = "1.4"
+VERSION = "1.5"
 
 
 def align(n: int, a: int) -> int:
@@ -935,12 +935,101 @@ def list_base_titles(nup: Nup) -> list[dict]:
     return out
 
 
+def tree_total_bytes(node: VDir) -> int:
+    return sum(f["src"].size for f in node.files) + sum(tree_total_bytes(d) for d in node.dirs)
+
+
+def nup_addons(nup: Nup, program_id: int) -> list[dict]:
+    """选出这个本体对应的 .nup 内置 add-on（与主机端 dlc_for_game 一致）。"""
+    out = []
+    for t in nup.titles:
+        if t["kind"] != 2 or t["romfs"] == NONE:
+            continue
+        tid = t["title_id"]
+        app_id = (tid & ~0xFFF) - 0x1000
+        same = app_id == (program_id & ~0xFFF)
+        edition = (program_id >> 56) == 0x04 and (app_id >> 56) == 0x01 and \
+                  (app_id & 0x00FFFFFFFFFFF000) == (program_id & 0x00FFFFFFFFFFF000)
+        if same or edition:
+            out.append(t)
+    return out
+
+
+def run_dlc_tool(gdir: Path, nup_path: Path, addon_total: int, base_done: int, total_job: int,
+                 log, progress, cancel=None) -> int:
+    """调用随包附带的 SeedFusion-DLC-Tool.exe，把 .nup 内置 DLC 追加进 romfs.bin 并修补 exefs。"""
+    import subprocess
+    tool = Path(__file__).resolve().with_name("SeedFusion-DLC-Tool.exe")
+    if not tool.is_file():
+        raise ConvertError(f"缺少 DLC 内置工具：{tool.name}（应和转换器放在同一目录）")
+    log(f"内置 .nup 自带 DLC：约 {fmt_bytes(addon_total)}（需要额外处理，请稍候）…")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.Popen([str(tool), str(gdir), str(nup_path)], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                            bufsize=1, creationflags=flags)
+    last_pct = -1
+    last_log_pct = -1
+    tail = []
+    ok_line = None
+    try:
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            if cancel and cancel():
+                proc.kill()
+                raise ConvertError("已取消")
+            line = raw.strip()
+            if not line:
+                continue
+            if line.startswith("PROGRESS "):
+                parts = line.split(" ", 2)
+                try:
+                    pct = int(parts[1])
+                except Exception:
+                    continue
+                text = parts[2] if len(parts) > 2 else ""
+                if pct != last_pct:
+                    last_pct = pct
+                    progress(base_done + addon_total * pct // 100, total_job)
+                if pct != last_log_pct and (pct % 25 == 0 or pct in (0, 1, 100)):
+                    last_log_pct = pct
+                    log(f"DLC {pct}%：{text or '处理中'}")
+            else:
+                tail.append(line)
+                if line.startswith("DLC_OK "):
+                    ok_line = line
+        rc = proc.wait()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    if rc != 0:
+        detail = tail[-1] if tail else "未知错误"
+        if detail.startswith("DLC_ERR "):
+            detail = detail[8:]
+        raise ConvertError(f"内置 DLC 失败：{detail}")
+    if not ok_line:
+        raise ConvertError("内置 DLC 失败：工具没有返回成功结果")
+    parts = ok_line.split()
+    if len(parts) < 8:
+        raise ConvertError(f"内置 DLC 返回格式异常：{ok_line}")
+    try:
+        tail_bytes = int(parts[-3])
+    except Exception:
+        raise ConvertError(f"内置 DLC 返回格式异常：{ok_line}")
+    name = " ".join(parts[2:-4])
+    mount = parts[-1]
+    log(f"已内置 DLC {parts[1]} {name}：追加 {fmt_bytes(tail_bytes)}，挂载名 {mount}")
+    return tail_bytes
+
+
 def convert(job: dict, log=lambda s: None, progress=lambda done, total: None) -> dict:
     out_root = Path(job["out_root"])
     need_exefs = job.get("exefs_files")
     host = job.get("host_npdm") or host_npdm()
 
     nup = None
+    addons: list[dict] = []
+    addon_size = 0
     if job["kind"] == "nup":
         log(f"读取 {Path(job['path']).name} …")
         nup = Nup(Path(job["path"]))
@@ -969,6 +1058,11 @@ def convert(job: dict, log=lambda s: None, progress=lambda done, total: None) ->
             raise ConvertError("exefs 里没有 main.npdm")
         program_id = read_npdm_header(game_npdm)
         tree = tree_from_nup(nup, base["romfs"], patch["romfs"] if patch else None)
+        addons = nup_addons(nup, program_id)
+        if addons:
+            for t in addons:
+                addon_size += tree_total_bytes(tree_from_nup(nup, t["romfs"], None))
+            log(f"发现 {len(addons)} 个 .nup 内置 DLC，约 {fmt_bytes(addon_size)}，转换后会自动内置")
         icon = meta["icon"]
         nacp = meta["nacp"]
         name = meta["name"]
@@ -1025,7 +1119,7 @@ def convert(job: dict, log=lambda s: None, progress=lambda done, total: None) ->
 
     plan = plan_romfs(tree)
     exefs_bytes, exefs_size = build_exefs_nsp(code_files, game_npdm, host, program_id)
-    need = plan["total"] + exefs_size + 64 * 1024
+    need = plan["total"] + exefs_size + (addon_size + 16 * MiB if addons else 0) + 64 * 1024
     free = 0
     try:
         import shutil
@@ -1045,7 +1139,7 @@ def convert(job: dict, log=lambda s: None, progress=lambda done, total: None) ->
         _sh.rmtree(gdir)
     gdir.mkdir(parents=True, exist_ok=True)
 
-    total_job = exefs_size + plan["total"]
+    total_job = exefs_size + plan["total"] + addon_size
     log(f"写出 {tid}：代码 {fmt_bytes(exefs_size)}，数据 {fmt_bytes(plan['total'])}，{len(plan['files'])} 个文件")
 
     def _emit() -> dict:
@@ -1099,8 +1193,16 @@ def convert(job: dict, log=lambda s: None, progress=lambda done, total: None) ->
         else:
             log("跳过自校验（没勾「转换后自校验」）")
 
+        tail_bytes = 0
+        if addons:
+            tail_bytes = run_dlc_tool(gdir, Path(job["path"]), addon_size, exefs_size + plan["total"],
+                                      total_job, log, progress, job.get("cancel"))
+            romfs_now = (gdir / "romfs.bin").stat().st_size
+            if romfs_now != plan["total"] + tail_bytes:
+                raise ConvertError(f"内置 DLC 后 romfs.bin 大小不对：{romfs_now} != {plan['total'] + tail_bytes}")
+
         return {"dir": gdir, "id": tid, "name": name, "version": version,
-                "romfs_size": plan["total"], "exefs_size": exefs_size,
+                "romfs_size": plan["total"] + tail_bytes, "exefs_size": exefs_size,
                 "files": len(plan["files"]), "need": need, "layout": layout}
 
     try:

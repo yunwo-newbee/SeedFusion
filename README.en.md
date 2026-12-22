@@ -1,4 +1,4 @@
-﻿# SeedFusion v1.0.5
+﻿# SeedFusion v1.0.6
 
 **作者 / Author: Yunwo**
 
@@ -15,7 +15,7 @@ The other small features and the file manager were made along the way once we ha
 >
 > **The conversion backend is aligned with upstream SeedSwap 1.12.0** (package parsing, NUP/NSP/XCI conversion and the library format share the same code base as SeedSwap 1.12.0).
 >
-> **This release adds Over USB installation on top of the v1.0.4 alignment**: MTP now publishes "Add Home (SD)" and "Add Home (Internal)" so `.nup/.nsp/.nsz/.xci/.xcz` can be added to HOME directly over USB.
+> **v1.0.6 fixes missing bundled DLC in `.nup` conversion**: MTP streaming conversion and the PC converter now embed `.nup` add-on content into the game folder (Jamboree converts to about 13.2 GB: 5.79 GB base + 7.38 GB DLC instead of 5.79 GB only). The release ships three assets: `SeedFusion-v1.0.6.zip`, `SeedFusion-PC-Converter-v1.5.zip` and `kaiHEN-20261219.1-nx2fork-main.zip`.
 
 ---
 
@@ -102,7 +102,7 @@ The first two provide nx2's RomFS redirection (running games straight from the d
 
 ## 3. Installation
 
-1. Download `SeedFusion-v1.0.5.zip` (software + English disclaimer DISCLAIMER.md + licenses + README in Chinese/English bundle) from [Releases](https://github.com/yunwo-newbee/SeedFusion/releases/latest).
+1. Download `SeedFusion-v1.0.6.zip` (software + English disclaimer DISCLAIMER.md + licenses + README in Chinese/English bundle) from [Releases](https://github.com/yunwo-newbee/SeedFusion/releases/latest).
 2. Unzip it and copy `SeedFusion.nro` to `SD:/switch/SeedFusion.nro` (any subfolder under `switch/` is fine).
 3. Home menu → Album / hbmenu → run **SeedFusion**.
 4. For running from a USB drive / fixing slow USB reads: extract `kaiHEN-20261208.1-hen-main-exfat-fix.zip` from the release to the SD card root (it contains `kaihen/bin/hen/main`; back up the original first), then fully power off and reboot.
@@ -111,8 +111,8 @@ The first two provide nx2's RomFS redirection (running games straight from the d
 
 | Asset | Purpose |
 |---|---|
-| `SeedFusion-v1.0.5.zip` | **Software + English disclaimer DISCLAIMER.md + licenses + README in Chinese/English bundle**: unzip and put `SeedFusion.nro` into `SD:/switch/` |
-| `SeedFusion-PC-Converter-v1.4.zip` | **PC-side converter, standalone** (Windows, bundled Python runtime; unzip and double-click `启动转换器.bat`): converts `.nup` to `games/<id>/` on your PC; produces only the standard SeedFusion game folder (no NX2-FLOW / `exefs/` folders); copy to `SD:/switch/seedswap/games/` or `<drive>/games/` |
+| `SeedFusion-v1.0.6.zip` | **Software + English disclaimer DISCLAIMER.md + licenses + README in Chinese/English bundle**: unzip and put `SeedFusion.nro` into `SD:/switch/` |
+| `SeedFusion-PC-Converter-v1.5.zip` | **PC-side converter, standalone** (Windows, bundled Python runtime; unzip and double-click `启动转换器.bat`): converts `.nup` to `games/<id>/` on your PC; produces only the standard SeedFusion game folder (no NX2-FLOW / `exefs/` folders); bundled `.nup` DLC is appended into `romfs.bin`/`__aoc/` with `exefs.nsp` patched; copy to `SD:/switch/seedswap/games/` or `<drive>/games/` |
 | `kaiHEN-20261208.1-hen-main-exfat-fix.zip` | **The only modified kaiHEN file** (contains `kaihen/bin/hen/main`) that fixes slow USB game reads; extract to the SD card root to overwrite, then fully power off and boot. The full kaiHEN bundle is no longer shipped |
 | `kaiHEN-20261219.1-nx2fork-main.zip` | **nx2-flow fork dual-main upgrade for kaiHEN 20261219.1** (`kaihen/bin/hen/main` + `kaihen/bin/ro/main`); overwrite these two original files on the official 20261219.1 layout; includes usage notes and SHA-256 |
 

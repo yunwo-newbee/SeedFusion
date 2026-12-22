@@ -19,6 +19,10 @@ static bool is_stream_path(const char *path) {
     return g_stream && g_stream_path[0] && path && strcmp(path, g_stream_path) == 0;
 }
 
+void vfs_stream_keep(const char *path) {
+    if (is_stream_path(path)) stream_keep_all(g_stream);
+}
+
 #include "util.h"
 #include "vfs_raw.h"
 

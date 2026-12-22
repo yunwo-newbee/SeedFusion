@@ -662,6 +662,19 @@ static void settle_update_prompt(const HomeInstall *out) {
     }
 }
 
+/* Once a streamed package has been converted (and its bundled add-ons have
+ * been added), the chunks on the card are no longer needed. Let the transfer
+ * finish and free them before HOME copies the whole game again. */
+static void release_stream_chunks(const char *path) {
+    StreamSrc *ss = seedmtp_stream_active();
+    if (!ss || strcmp(seedmtp_stream_path(), path) != 0) return;
+    for (int i = 0; i < 600 && !stream_eof(ss); i++) svcSleepThread(100000000ull);
+    if (!stream_eof(ss)) return;
+    stream_discard(ss);
+    logfile("分包已释放：%s", seedmtp_stream_name());
+    logline("分包已释放，继续写入主页");
+}
+
 static bool install_dump(const char *path, Action act, char *err, size_t errn) {
     HomeTarget t;
     memset(&t, 0, sizeof(t));
@@ -707,6 +720,7 @@ static bool install_dump(const char *path, Action act, char *err, size_t errn) {
             return false;
         }
 
+        release_stream_chunks(path);
         t.files = HOME_FILES_LIBRARY;
         t.stub_package = t.where == HOME_SD;
         t.exefs = exefs;

@@ -25,6 +25,10 @@ StreamSrc *stream_new(uint64_t size, uint64_t pin, uint64_t window);
 StreamSrc *stream_new_spill(const char *dir, const char *base);
 bool stream_is_spill(StreamSrc *s);
 void stream_discard(StreamSrc *s);
+/* Keep every spill chunk on the card until the job is done: the converter can
+ * then read the package again (for example the bundled .nup add-ons it adds
+ * after the base romfs has been written). */
+void stream_keep_all(StreamSrc *s);
 
 /* Reserve the RAM before the server starts and reuse it for every copy. */
 size_t stream_pool_init(size_t bytes);
@@ -60,6 +64,8 @@ void stream_drain(StreamSrc *s);
 
 /* vfs: let this path be opened as the streaming source. */
 void vfs_bind_stream(const char *path, StreamSrc *s);
+/* vfs: if `path` is the streaming source, stop dropping its chunks. */
+void vfs_stream_keep(const char *path);
 
 #ifdef __cplusplus
 }

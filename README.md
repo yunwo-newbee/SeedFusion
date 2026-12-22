@@ -1,4 +1,4 @@
-﻿# SeedFusion v1.0.5
+﻿# SeedFusion v1.0.6
 
 **English: [README.en.md](README.en.md)**
 
@@ -15,7 +15,7 @@ Switch 2 上的一个自制工具（NRO）：**电脑投包 / 卡上包 → 自�
 >
 > **转换后端已对齐上游 SeedSwap 1.12.0 版本**（包解析、NUP/NSP/XCI 转换流程与库格式均与 SeedSwap 1.12.0 同源）。
 >
-> **本版在 v1.0.4 对齐版基础上新增 Over USB 安装**：MTP 新增「Add Home (SD)」与「Add Home (Internal)」两个投递盘，支持把 `.nup/.nsp/.nsz/.xci/.xcz` 通过 USB 直接添加到主页。
+> **v1.0.6 修复 `.nup` 内置 DLC 漏装**：MTP 流式转换（“分包转”/Add Home）和 PC 转换器都会把 `.nup` 自带的 add-on content 完整内置进游戏目录，Super Mario Party Jamboree 这类包会转出约 13.2G（本体 5.79G + DLC 7.38G），不再只剩 5.79G。Release 同时提供 Switch 版 `SeedFusion-v1.0.6.zip`、PC 转换器 `SeedFusion-PC-Converter-v1.5.zip` 与 `kaiHEN-20261219.1-nx2fork-main.zip`。
 
 ---
 
@@ -107,7 +107,7 @@ Switch 2 上的一个自制工具（NRO）：**电脑投包 / 卡上包 → 自�
 
 ## 三、安装
 
-1. 到 [Releases](https://github.com/yunwo-newbee/SeedFusion/releases/latest) 下载 `SeedFusion-v1.0.5.zip`（软件 + 英文免责声明 DISCLAIMER.md + 许可证 + 中英文 README 整合包）。
+1. 到 [Releases](https://github.com/yunwo-newbee/SeedFusion/releases/latest) 下载 `SeedFusion-v1.0.6.zip`（软件 + 英文免责声明 DISCLAIMER.md + 许可证 + 中英文 README 整合包）。
 2. 解压后把其中的 `SeedFusion.nro` 放到 `SD:/switch/SeedFusion.nro`（`switch/` 下任意子目录均可，hbmenu 能扫描到）。
 3. 主页 → hbmenu → 运行 **SeedFusion**。
 4. 需要 U 盘直跑 / 修复 U 盘读速时：把 Release 里的 `kaiHEN-20261208.1-hen-main-exfat-fix.zip` 解压到 SD 卡根目录（内含 `kaihen/bin/hen/main`，先备份原文件），再完全关机重启。
@@ -116,10 +116,11 @@ Switch 2 上的一个自制工具（NRO）：**电脑投包 / 卡上包 → 自�
 
 | 附件 | 用途 |
 |---|---|
-| `SeedFusion-v1.0.5.zip` | **软件 + 英文免责声明 DISCLAIMER.md + 许可证 + 中英文 README 整合包**：解压后把 `SeedFusion.nro` 放进 `SD:/switch/` |
-| `SeedFusion-PC-Converter-v1.4.zip` | **PC 端转换器 · 独立版**（Windows，自带 Python 运行时，解压后双击 `启动转换器.bat`）：在电脑上把 `.nup` 转成 `games/<id>/`，只生成 SeedFusion 标准游戏目录（不生成 `exefs/` 等 nx2-flow 目录），拷到 `SD:/switch/seedswap/games/` 或 U 盘根目录 `games/` |
-| `kaiHEN-20261208.1-hen-main-exfat-fix.zip` | **唯一修改过的 kaiHEN 文件**（压缩包内为 `kaihen/bin/hen/main`），修复 U 盘游戏读取慢；解压到 SD 卡根目录覆盖后完全关机重启。不再提供整包 kaiHEN |
+| `SeedFusion-v1.0.6.zip` | **软件 + 英文免责声明 DISCLAIMER.md + 许可证 + 中英文 README 整合包**：解压后把 `SeedFusion.nro` 放进 `SD:/switch/` |
+| `SeedFusion-PC-Converter-v1.5.zip` | **PC 端转换器 · 独立版**（Windows，自带 Python 运行时，解压后双击 `启动转换器.bat`）：在电脑上把 `.nup` 转成 `games/<id>/`，只生成 SeedFusion 标准游戏目录（不生成 `exefs/` 等 nx2-flow 目录），`.nup` 自带 DLC 会自动内置进 `romfs.bin`/`__aoc/` 并修补 `exefs.nsp`；拷到 `SD:/switch/seedswap/games/` 或 U 盘根目录 `games/` |
 | `kaiHEN-20261219.1-nx2fork-main.zip` | **支持 kaiHEN 20261219.1 的 nx2-flow fork 双 main 升级包**（`kaihen/bin/hen/main` + `kaihen/bin/ro/main`）；在官方 20261219.1 结构上覆盖这两个原版文件即可，附带使用说明与 SHA-256 |
+
+> 使用 kaiHEN 20261208.1 的旧用户仍可从历史 Release 获取 `kaiHEN-20261208.1-hen-main-exfat-fix.zip`（只含 `kaihen/bin/hen/main`）。
 
 > 数据目录沿用 `SD:/switch/seedswap/`，旧版本的数据（`games/`、`saves/`、`backups/`）可直接沿用，无需清空。
 

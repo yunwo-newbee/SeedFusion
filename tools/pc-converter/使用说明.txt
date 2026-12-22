@@ -1,5 +1,16 @@
-SeedFusion PC 转换器 v1.4（独立版，内置 Python）
+SeedFusion PC 转换器 v1.5（独立版，内置 Python）
 ================================================
+
+v1.5 改了什么
+-------------
+- 支持 .nup 自带的 add-on content（DLC）：基础游戏写完后自动调用同目录的
+  SeedFusion-DLC-Tool.exe，把 .nup 里的 DLC 内容追加进 romfs.bin 的 __aoc/，
+  并同步修补 exefs.nsp 里的 SDK 挂载代码（和主机端转换 / Add Home 同一套逻辑）。
+  例如 Super Mario Party Jamboree 本体 5.79G + 内置 DLC 7.38G，转换结果约 13.2G，
+  不会再只剩 5.79G。转换完游戏目录会多一个 exefs-nodlc.nsp（无 DLC 的代码备份），
+  不要删；game.ini 里的 romfs_size、dlc、dlc_names 会自动写好。
+- DLC 处理需要 SeedFusion-DLC-Tool.exe 和转换器放在同一个目录，整个文件夹一起拷走。
+- 空间检查会把内置 DLC 的大小算进去。
 
 v1.4 改了什么
 -------------
@@ -8,7 +19,7 @@ v1.4 改了什么
   不再提供“解压 exefs.nsp 以适配 nx2-flow”的选项，也不会生成 exefs/ 之类的多余文件夹。
   上一版 v1.3 解压出来的 exefs/ 目录留在游戏目录里时，SeedFusion 按 R3 回传会校验报错并导致
   该游戏文件丢失；如果之前的游戏目录是用 v1.3 转的，请删掉该游戏目录（games/<id>）
-  用 v1.4 重转一次。
+  用 v1.4 或更新版重转一次。
 - 脱离环境，自带 Python：本目录下 python/ 已内置运行所需的完整 Python 3.15.2 运行时
   （含 tkinter 界面库、compression.zstd、可选 Pillow 图像缩图），电脑上不装 Python 也能用。
   整个文件夹可以直接拷到别的 Windows 电脑上运行。
@@ -24,8 +35,9 @@ v1.2 / v1.1 的说明见文末“历史”。
 
     games/<title id>/
         exefs.nsp      代码镜像（宿主 NPDM + 游戏的 META 字段）
-        romfs.bin      游戏数据（标准 RomFS 镜像，边解压边写，不占双份空间）
-        game.ini       库信息（名字、发行商、版本都在里面）
+        romfs.bin      游戏数据（标准 RomFS 镜像，边解压边写；.nup 自带 DLC 追加在 __aoc/）
+        exefs-nodlc.nsp  有内置 DLC 时生成的无 DLC 代码备份（保留，主机端移除 DLC 会用到）
+        game.ini       库信息（名字、发行商、版本、DLC 记录都在里面）
         control.nacp   有就带上
         icon.jpg       有就带上（自动缩到 256×256）
 
@@ -99,7 +111,8 @@ v1.2 / v1.1 的说明见文末“历史”。
 它做不到的事（和主机端一致）
 ----------------------------
 - 不做主机侧的 compat 补丁、fixes / compat_words 那几项（PC 端没有对应的补丁表）。
-- 不做 DLC 目录（.nup 里的 addon 不会单独拆成 dlc 目录）。
+- 不把 DLC 拆成单独的 dlc 目录；.nup 自带的 addon 会内置进游戏目录的 romfs.bin（v1.5+），
+  但单独下载的 NSP 格式 DLC 仍需在主机端用「添加 DLC」安装。
 - 不解密：加密包先解包。
 - 挂到主页（安装到 HOME）仍然要在主机上做。
 - 不支持 NX2-FLOW 的模块/目录结构（exefs/ 解包目录、romfs.map 等都不要用本工具生成）。
@@ -107,6 +120,7 @@ v1.2 / v1.1 的说明见文末“历史”。
 
 历史
 ----
+v1.5：支持 .nup 自带 DLC 内置到 romfs.bin/__aoc/ 并同步修补 exefs.nsp（新增 SeedFusion-DLC-Tool.exe）。
 v1.3：曾加入“解压 exefs.nsp 以适配 nx2-flow”选项——已取消（会在游戏目录里多出
       nx2-flow 用的文件夹，SeedFusion R3 回传时报错并导致游戏文件丢失）。
 v1.2：对齐 SeedSwap 1.11.0 的 .nup 读取规则：支持多个目录共享同一个文件项、允许包里存在

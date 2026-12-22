@@ -14,6 +14,7 @@
 #include "nsp.h"
 #include "nup.h"
 #include "stage.h"
+#include "streamsrc.h"
 #include "ui.h"
 
 #define DEVICE_SAVE "_ZN2nn2fs19MountDeviceSaveDataEPKc"
@@ -201,6 +202,18 @@ bool convert_plan(const Library *L, const char *base_path, const char *update_pa
             dumps_close(&d);
             return false;
         }
+        for (int i = 0; i < nup_addon_count(d.nup); i++) {
+            uint64_t addon_size = 0;
+            if (!nup_romfs_size(d.nup, nup_addon(d.nup, i), &addon_size, err, errn)) {
+                dumps_close(&d);
+                return false;
+            }
+            c->romfs_size = ((c->romfs_size + 15) & ~15ull) + addon_size;
+        }
+        /* A streamed .nup is read a second time at the end to add its bundled
+         * add-ons; keep the chunks until then instead of deleting them behind
+         * the converter. */
+        if (nup_addon_count(d.nup) > 0) vfs_stream_keep(base_path);
         c->library = library_index(L, c->program_id);
         c->relation = c->library >= 0 ? lib_version_relation(&L->games[c->library], (int64_t)t->version) : VER_UNKNOWN;
         plan->sd_free = vfs_free_space(VFS_SD);
