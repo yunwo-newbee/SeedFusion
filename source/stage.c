@@ -78,10 +78,12 @@ static bool exefs_section(Nca *program, NcaSection *out, char *err, size_t errn)
 void stage_missing_code(const bool have[4], const char *what, char *err, size_t errn) {
     static const char *const NAMES[4] = {"main.npdm", "main", "rtld", "sdk"};
     char list[48] = "";
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 2; i++)
         if (!have[i]) snprintf(list + strlen(list), sizeof(list) - strlen(list), "%s%s", list[0] ? ", " : "", NAMES[i]);
     snprintf(err, errn, "%s has no %s.", what, list);
 }
+
+bool stage_is_sdk(const char *name) { return !strcmp(name, "sdk") || !strcmp(name, "nnSdk"); }
 
 bool stage_exefs(Nca *program, uint64_t program_id, StageExefs *out, char *err, size_t errn) {
     memset(out, 0, sizeof(*out));
@@ -132,14 +134,14 @@ bool stage_exefs(Nca *program, uint64_t program_id, StageExefs *out, char *err, 
         f->size = (size_t)size;
         have[1] |= !strcmp(name, "main");
         have[2] |= !strcmp(name, "rtld");
-        have[3] |= !strcmp(name, "sdk");
+        have[3] |= stage_is_sdk(name);
     }
     free(t);
     if (!ok) {
         stage_exefs_free(out);
         return fail(err, errn, "A file in the game's code section is damaged or could not be read.");
     }
-    if (!have[0] || !have[1] || !have[2] || !have[3]) {
+    if (!have[0] || !have[1]) {
         stage_exefs_free(out);
         stage_missing_code(have, "The game's code section", err, errn);
         return false;
@@ -1118,6 +1120,22 @@ static bool blocks_ok(const uint8_t *table, uint64_t table_size, uint64_t first,
     return true;
 }
 
+static bool is_zero(const uint8_t *p, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if (p[i]) return false;
+    return true;
+}
+
+static bool level_ok(const uint8_t *table, uint64_t table_size, const uint8_t *data, uint64_t size, size_t block,
+                     bool spare) {
+    for (uint64_t at = 0, i = 0; at < size; at += block, i++) {
+        size_t n = size - at < block ? (size_t)(size - at) : block;
+        if (spare && (i + 1) * 32 <= table_size && is_zero(table + 32 * i, 32) && is_zero(data + at, n)) continue;
+        if (!blocks_ok(table, table_size, i, data + at, n, block)) return false;
+    }
+    return true;
+}
+
 typedef struct {
     ProgressFn cb;
     uint64_t done, total;
@@ -1510,9 +1528,9 @@ bool stage_romfs(VfsRoot root, Nca *base, Nca *patch, const char *path, Progress
     uint8_t digest[32];
     fsha256(hashes + r.off[0], (size_t)r.size[0], digest);
     bool chain = !memcmp(digest, master, 32) ||
-                 blocks_ok(master, master_size, 0, hashes + r.off[0], (size_t)r.size[0], (size_t)1 << r.log2[0]);
+                 level_ok(master, master_size, hashes + r.off[0], r.size[0], (size_t)1 << r.log2[0], r.packed);
     for (int l = 1; chain && l < d; l++)
-        chain = blocks_ok(hashes + r.off[l - 1], r.size[l - 1], 0, hashes + r.off[l], (size_t)r.size[l], (size_t)1 << r.log2[l]);
+        chain = level_ok(hashes + r.off[l - 1], r.size[l - 1], hashes + r.off[l], r.size[l], (size_t)1 << r.log2[l], r.packed);
     if (!chain) {
         fail(err, errn, patch ? "The update does not fit this base game: after combining the two, the game data's hash "
                                 "tree is wrong. The update was made for another base dump (another region or revision), "

@@ -1,4 +1,23 @@
-# 更新日志 / Changelog
+﻿# 更新日志 / Changelog
+
+## v1.0.5 (2026-12-22) — 在 v1.0.4 基础上新增 Over USB「Add Home」安装
+
+- 在 v1.0.4 对齐版基础上新增 MTP 投递盘：`Add Home (SD)` 与 `Add Home (Internal)`，对应本机收件箱 `SD:/switch/seedswap/inbox/addhome-sd|addhome-nand`。
+- `.nup` 经 USB 拷贝时直接流式读入，不占用 SD 卡整包空间；程序先打包 HOME 占位包并转换进库，再由 `home_install` 把游戏文件写入主页（SD 或机身），完成后默认删除库中临时副本（`SD:/config/seedswap/keep-nup-library` 可保留）。
+- `.nsp/.nsz/.xci/.xcz` 先落到 SD 收件箱，拷贝完成后从原包直装到主页（需要 `prod.keys`），成功后删除收件箱副本。
+- 已实机验证通过，合入正式版发布。
+- 同版 Release 另附 `kaiHEN-20261219.1-nx2fork-main.zip`：基于官方 kaiHEN 20261219.1 + nx2-flow fork 的 `hen/main`、`ro/main`，在官方 20261219.1 结构上覆盖这两个原版文件使用。
+
+## v1.0.4 (2026-12-22) — 转换后端对齐 SeedSwap 1.12.0（不含 Over USB 安装）
+
+- **转换后端同步 SeedSwap v1.12.0**：应用版本显示 `1.0.4`，`VERSION` 来源标记更新为 `1.12.0`；本次只对齐核心转换/库管理功能，上游新增的 Over USB「Add Home」安装功能暂不并入正式版，放到独立分支验证。
+- **新模块名与语言补丁**：兼容新版本游戏将 `sdk` 模块改名为 `nnSdk`（`stage_is_sdk()`），语言修正在 main 超过 2 GiB 时也会纳入 `main_look`，并适配新的语言注入逻辑与规范语言码返回。
+- **NUP 结构支持扩展**：支持 update 内层 `program/1/exefs|romfs`、仅代码更新（code-only update）、空 base 结构，放宽为只要求 `main` 等必需项；DLC 大流式包补齐 RomFS 表校验。
+- **NCZ DLC 读取**：新增 `.ncz` 压缩 DLC 的读取与校验，支持解包/校验压缩数据段。
+- **NCA 签名验证兼容**：新增另一种 NCA header 签名布局验证；Host / HOME 的 donor 选择增加 ACID 覆盖检查，避免选中无法为游戏签名的宿主。
+- **主页与宿主改进**：主页列表/详情会标记「安装未完成」；主页操作菜单把「修复主页条目」移到第一项、「从主页移除」移到最后一项；宿主列表显示 Switch 2 Edition / 需要从它启动一次 SeedSwap 等状态（`EDITION_HOSTS` 默认仍为 0）。
+- **防息屏计数**：`plat_keep_awake()` 增加引用计数并保留 SeedFusion 的全程防息屏逻辑，避免嵌套调用提前关闭防息屏。
+- 新增/变更的界面文案已同步补入中英文 i18n 表。
 
 ## v1.0.3 (2026-12-19) — 取消「区域语言解锁」+ 跟进 nx2-flow 0.9.0 的 stand-in
 

@@ -201,7 +201,7 @@ static int image_mounts_add_ons(const char *exefs, VfsFile *rf, const uint8_t ro
     verdict = 0;
     for (int i = 0; i < x->count && verdict == 0; i++) {
         const char *n = x->entries[i].name;
-        if (!strcmp(n, "sdk") || !strcmp(n, "rtld")) continue;
+        if (stage_is_sdk(n) || !strcmp(n, "rtld")) continue;
         uint8_t *data = NULL;
         size_t size = 0;
         int index;
@@ -246,7 +246,7 @@ static bool patch_image(const char *src, const char *part, const int *indices, i
     size_t want = x->size < HEADER_MAX ? (size_t)x->size : HEADER_MAX;
     if (x->size < 0x10 || !read_at(f, 0, x->header, want) ||
         (x->count = pfs0_parse(x->header, want, (uint64_t)x->size, x->entries, 64, &x->header_size)) < 0 ||
-        !load_entry(f, x, "main", &main_file, &main_size, &mi) || !load_entry(f, x, "sdk", &sdk_file, &sdk_size, &si)) {
+        !load_entry(f, x, "main", &main_file, &main_size, &mi) || (!load_entry(f, x, "sdk", &sdk_file, &sdk_size, &si) && !load_entry(f, x, "nnSdk", &sdk_file, &sdk_size, &si))) {
         snprintf(err, errn, "%s is not a game image SeedSwap can read (no main or sdk).", src);
         goto out;
     }
@@ -381,15 +381,17 @@ static DlcVerdict judge_new(const DlcPackage *pkg, const char *label, const Buil
                             char *msg, size_t msgn) {
     DlcPack me = {label, pkg->image, pkg->image ? pkg->image_size : 0, pkg->is_signed ? 1 : 0};
     if (pkg->is_signed || pkg->from_nup) { msg[0] = 0; return DLC_OK; }
+    uint8_t *tables = NULL;
     if (pkg->stream) {
-        snprintf(msg, msgn, "%s isn't signed by Nintendo, and it is too big to check here. Use an original dump of it.",
-                 label);
-        return DLC_REFUSE;
+        VfsFile *f = vfs_open(VFS_SD, nsp_path, false);
+        if (f && dlcpkg_romfs_tables(pkg, vfs_cb, f, &tables, &me.size)) me.image = tables;
+        if (f) vfs_close(f);
     }
     DlcPack *others = malloc(((size_t)nbuilt + 8) * sizeof(DlcPack));
     DlcPackage read[8];
     int n = 0, nread = 0;
     if (!others) {
+        free(tables);
         snprintf(msg, msgn, "Not enough memory.");
         return DLC_REFUSE;
     }
@@ -411,6 +413,7 @@ static DlcVerdict judge_new(const DlcPackage *pkg, const char *label, const Buil
     DlcVerdict v = dlc_judge(&me, others, n, msg, msgn);
     for (int i = 0; i < nread; i++) dlcpkg_free(&read[i]);
     free(others);
+    free(tables);
     return v;
 }
 

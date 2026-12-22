@@ -215,12 +215,16 @@ void plat_sem_free(PlatSem *s) { free(s); }
 /* The screen must not dim or sleep while a package is being received: a copy
  * produces no HID traffic, so the console's idle detection sees an idle user.
  * AutoSleepDisabled alone is not enough in applet mode, so the dimming timers are
- * switched off as well and the idle detector is told a user is active. */
+ * switched off as well and the idle detector is told a user is active. Keep a
+ * hold count so nested callers cannot turn the keep-awake state off early. */
 void plat_keep_awake(bool on) {
-    if (g_awake_hold) on = true;
-    appletSetAutoSleepDisabled(on);
-    appletSetAutoSleepTimeAndDimmingTimeEnabled(!on);
-    if (on) appletReportUserIsActive();
+    static int holds;
+    int now = __atomic_add_fetch(&holds, on ? 1 : -1, __ATOMIC_SEQ_CST);
+    if (now < 0) { now = 0; __atomic_store_n(&holds, 0, __ATOMIC_SEQ_CST); }
+    bool active = g_awake_hold || now > 0;
+    appletSetAutoSleepDisabled(active);
+    appletSetAutoSleepTimeAndDimmingTimeEnabled(!active);
+    if (active) appletReportUserIsActive();
 }
 
 void plat_awake_beat(void) {
@@ -818,7 +822,7 @@ static Result apps_open_control_storage(FsStorage *out, const char *path, u8 att
         .out_objects = &out->s);
 }
 
-static void apps_ncm_probe(u64 app_id, char *name, size_t cap, bool *is_edition) {
+static void apps_ncm_probe(u64 app_id, char *name, size_t cap, u64 *edition) {
     NsApplicationContentMetaStatus st[32] = {0};
     s32 count = 0;
     if (R_FAILED(nsListApplicationContentMetaStatus(app_id, 0, st, 16, &count))) return;
@@ -843,7 +847,7 @@ static void apps_ncm_probe(u64 app_id, char *name, size_t cap, bool *is_edition)
     if (R_FAILED(ncmInitialize())) return;
     static const u8 wanted_types[] = {NcmContentMetaType_Patch, NcmContentMetaType_Application};
     bool need_name = name && cap && !name[0];
-    bool need_edition = is_edition && !*is_edition && (app_id >> 56) == 0x01;
+    bool need_edition = edition && !*edition && (app_id >> 56) == 0x01;
     for (size_t w = 0; w < sizeof(wanted_types) && (need_name || need_edition); w++) {
         for (s32 i = 0; i < count && (need_name || need_edition); i++) {
             if (st[i].meta_type != wanted_types[w] || st[i].storageID == NcmStorageId_None) continue;
@@ -862,10 +866,9 @@ static void apps_ncm_probe(u64 app_id, char *name, size_t cap, bool *is_edition)
             NcmContentId ctl_id = {0};
             u8 ctl_attr = 0;
             for (s32 j = 0; j < written; j++) {
-                if (need_edition && infos[j].content_type == NcmContentType_Program &&
-                    infos[j].id_offset > 0 && (infos[j].attr & 0x0f) != 0) {
-                    *is_edition = true;
-                    need_edition = false;
+                if (need_edition && infos[j].content_type == NcmContentType_Program && (infos[j].attr & 0x0f) != 0) {
+                    const u64 program = edition_program(app_id, infos[j].id_offset);
+                    if (program && (!*edition || program < *edition)) *edition = program;
                 }
                 if (need_name && infos[j].content_type == NcmContentType_Control) {
                     u8 a = infos[j].attr & 0x0f;
@@ -880,6 +883,7 @@ static void apps_ncm_probe(u64 app_id, char *name, size_t cap, bool *is_edition)
                     }
                 }
             }
+            if (need_edition && *edition) need_edition = false;
             if (need_name && have_ctl) {
                 NcmContentStorage cs = {0};
                 char path[FS_MAX_PATH] = {0};
@@ -906,6 +910,11 @@ static void apps_ncm_probe(u64 app_id, char *name, size_t cap, bool *is_edition)
         }
     }
     ncmExit();
+}
+
+uint64_t plat_own_program(void) {
+    u64 id = 0;
+    return R_SUCCEEDED(svcGetInfo(&id, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0)) ? id : 0;
 }
 
 int apps_list(AppEntry **out) {

@@ -1,4 +1,4 @@
-# SeedFusion v1.0.3
+﻿# SeedFusion v1.0.5
 
 **English: [README.en.md](README.en.md)**
 
@@ -13,7 +13,9 @@ Switch 2 上的一个自制工具（NRO）：**电脑投包 / 卡上包 → 自�
 > SeedFusion 1.0.0 是原 SeedSwap-MTP 的延续（全新重写的界面与触摸交互、文件管理器、模组页、主页管理、
 > 内置中英文切换等）。软件内部部分文件名、日志、配置路径仍沿用 `seedswap` 字样，用于兼容旧数据目录。
 >
-> **转换后端已对齐上游 SeedSwap 1.11.0 版本**（包解析、NUP/NSP/XCI 转换流程与库格式均与 SeedSwap 1.11.0 同源）。
+> **转换后端已对齐上游 SeedSwap 1.12.0 版本**（包解析、NUP/NSP/XCI 转换流程与库格式均与 SeedSwap 1.12.0 同源）。
+>
+> **本版在 v1.0.4 对齐版基础上新增 Over USB 安装**：MTP 新增「Add Home (SD)」与「Add Home (Internal)」两个投递盘，支持把 `.nup/.nsp/.nsz/.xci/.xcz` 通过 USB 直接添加到主页。
 
 ---
 
@@ -71,6 +73,8 @@ Switch 2 上的一个自制工具（NRO）：**电脑投包 / 卡上包 → 自�
 
 **发布方式**：Releases 只提供这一个修改过的文件，打包为 `kaiHEN-20261208.1-hen-main-exfat-fix.zip`，压缩包内路径为 `kaihen/bin/hen/main`（即改好的 hen `main`，319,201 字节，SHA-256 `AF6B4900FF3E24DAD53A6808BA8F9BEFE88A3EEC05D0FFE2BA4825C83BCA1E36`，基于 kaiHEN 20261208.1 + nx2-flow fork，仅替换了 exFAT 碎片读取这一处），并附带 `使用说明.txt`。
 
+**kaiHEN 20261219.1 用户**：Releases 另附 `kaiHEN-20261219.1-nx2fork-main.zip`（基于官方 kaiHEN 20261219.1 + nx2-flow fork，保留 20261219.1 新特性，并含 exFAT 碎片读取提速与 USB 失败恢复补丁）。请先按官方 20261219.1 的 SD 卡结构安装，再把压缩包里的 `kaihen` 文件夹覆盖到 SD 根目录，**覆盖原版 `SD:/kaihen/bin/hen/main` 和 `SD:/kaihen/bin/ro/main` 两个文件**（其余官方文件保持不动，不要用旧版 20261208.1 整包替换）。压缩包内附带 `使用说明.txt` 与 `sha256.txt`。
+
 **⚠️ 本项目不提供整合包，以下三样必须一起配合才能用**：
 1. **kaiHEN 20261208.1（底包）** —— 下载 `kaiHEN-20261208.1.zip`：<https://github.com/SeanHeuc/kaihen/releases/tag/20261208.1>
 2. **nx2-flow fork（在 kaiHEN 20261208.1 上的 nx2 改版）** —— 下载 `kaihen-nx2-fork-20261208.1.zip`：<https://github.com/Olmectron/nx2-flow/releases/download/v0.8.2/kaihen-nx2-fork-20261208.1.zip> （解压到 SD 卡根目录覆盖；nx2-flow 项目：<https://github.com/Olmectron/nx2-flow>）
@@ -103,7 +107,7 @@ Switch 2 上的一个自制工具（NRO）：**电脑投包 / 卡上包 → 自�
 
 ## 三、安装
 
-1. 到 [Releases](https://github.com/yunwo-newbee/SeedFusion/releases/latest) 下载 `SeedFusion-v1.0.3.zip`（软件 + 英文免责声明 DISCLAIMER.md + 许可证 + 中英文 README 整合包）。
+1. 到 [Releases](https://github.com/yunwo-newbee/SeedFusion/releases/latest) 下载 `SeedFusion-v1.0.5.zip`（软件 + 英文免责声明 DISCLAIMER.md + 许可证 + 中英文 README 整合包）。
 2. 解压后把其中的 `SeedFusion.nro` 放到 `SD:/switch/SeedFusion.nro`（`switch/` 下任意子目录均可，hbmenu 能扫描到）。
 3. 主页 → hbmenu → 运行 **SeedFusion**。
 4. 需要 U 盘直跑 / 修复 U 盘读速时：把 Release 里的 `kaiHEN-20261208.1-hen-main-exfat-fix.zip` 解压到 SD 卡根目录（内含 `kaihen/bin/hen/main`，先备份原文件），再完全关机重启。
@@ -112,9 +116,10 @@ Switch 2 上的一个自制工具（NRO）：**电脑投包 / 卡上包 → 自�
 
 | 附件 | 用途 |
 |---|---|
-| `SeedFusion-v1.0.3.zip` | **软件 + 英文免责声明 DISCLAIMER.md + 许可证 + 中英文 README 整合包**：解压后把 `SeedFusion.nro` 放进 `SD:/switch/` |
+| `SeedFusion-v1.0.5.zip` | **软件 + 英文免责声明 DISCLAIMER.md + 许可证 + 中英文 README 整合包**：解压后把 `SeedFusion.nro` 放进 `SD:/switch/` |
 | `SeedFusion-PC-Converter-v1.4.zip` | **PC 端转换器 · 独立版**（Windows，自带 Python 运行时，解压后双击 `启动转换器.bat`）：在电脑上把 `.nup` 转成 `games/<id>/`，只生成 SeedFusion 标准游戏目录（不生成 `exefs/` 等 nx2-flow 目录），拷到 `SD:/switch/seedswap/games/` 或 U 盘根目录 `games/` |
 | `kaiHEN-20261208.1-hen-main-exfat-fix.zip` | **唯一修改过的 kaiHEN 文件**（压缩包内为 `kaihen/bin/hen/main`），修复 U 盘游戏读取慢；解压到 SD 卡根目录覆盖后完全关机重启。不再提供整包 kaiHEN |
+| `kaiHEN-20261219.1-nx2fork-main.zip` | **支持 kaiHEN 20261219.1 的 nx2-flow fork 双 main 升级包**（`kaihen/bin/hen/main` + `kaihen/bin/ro/main`）；在官方 20261219.1 结构上覆盖这两个原版文件即可，附带使用说明与 SHA-256 |
 
 > 数据目录沿用 `SD:/switch/seedswap/`，旧版本的数据（`games/`、`saves/`、`backups/`）可直接沿用，无需清空。
 
@@ -237,7 +242,7 @@ SeedFusion 基于 GPL-2.0 生态构建，完整源码位于本仓库（`source/`
 
 | 库 / 项目 | 许可证 | 本项目调用的内容 / 方法 |
 |---|---|---|
-| **SeedSwap**（Hinoaaaaaf212/SeedSwap，原始版本来自社区，**本项目转换后端已对齐 SeedSwap 1.11.0**） | GPL-2.0 | 转换后端与库格式来源：NSP/XCI/NUP 解析与解包、`nup_romfs()` 等转换流程、库目录结构（`exefs.nsp` + `romfs.bin` + `control.nacp`），以及部分原始文件头。本项目在其上重写界面（`ui.c`、`gfx.c`、`home.c` 等）、扩展 U 盘与模组/存档能力 |
+| **SeedSwap**（Hinoaaaaaf212/SeedSwap，原始版本来自社区，**本项目转换后端已对齐 SeedSwap 1.12.0**） | GPL-2.0 | 转换后端与库格式来源：NSP/XCI/NUP 解析与解包、`nup_romfs()` 等转换流程、库目录结构（`exefs.nsp` + `romfs.bin` + `control.nacp`），以及部分原始文件头。本项目在其上重写界面（`ui.c`、`gfx.c`、`home.c` 等）、扩展 U 盘与模组/存档能力 |
 | **libhaze**（neofaucheur） | GPL-2.0 | MTP 协议响应端：`haze::PtpResponder`、`haze::AsyncUsbServer`、`haze::FileSystemProxyImpl`、文件回调（Create/Write/Read/Close Session）等，用于电脑投递盘 |
 | **libnx**（devkitPro） | ISC/Zlib | Switch 系统服务封装：`fs` 文件系统、`usb:hs` 域服务（OpenClientSession/QueryAvailableInterface/AcquireInterface/BindBuffer）、`hid` 触摸输入、`pad`/`applet`、线程与互斥量等 |
 | **libounce** | 随 kaiHEN 提供 | Switch 2 运行时环境、图形与输入初始化、NRO 加载规格 |
@@ -252,7 +257,7 @@ SeedFusion 基于 GPL-2.0 生态构建，完整源码位于本仓库（`source/`
 | **devkitPro / devkitA64 / portlibs** | 各自许可 | 编译链与 `switch2` 运行库 |
 
 ### 上游项目说明
-- 上游转换后端：<https://github.com/Hinoaaaaaf212/SeedSwap>（GPL-2.0）。本项目的包转换逻辑与其保持同源，**已对齐 SeedSwap 1.11.0 版本**，SeedFusion 的转换问题可先对照上游 1.11.0 确认是否同源；本仓库修复与增强的是界面、触摸、U 盘读写、模组/存档管理及中英文切换等。
+- 上游转换后端：<https://github.com/Hinoaaaaaf212/SeedSwap>（GPL-2.0）。本项目的包转换逻辑与其保持同源，**已对齐 SeedSwap 1.12.0 版本**，SeedFusion 的转换问题可先对照上游 1.12.0 确认是否同源；本仓库修复与增强的是界面、触摸、U 盘读写、模组/存档管理及中英文切换等。
 - kaiHEN 20261208.1（底包）：<https://github.com/SeanHeuc/kaihen/releases/tag/20261208.1>（底包仓库；其上游为 <https://github.com/ouncebrew/kaihen>，GPL-2.0）
 - nx2-flow / nx2-flow fork：<https://github.com/Olmectron/nx2-flow>（fork 包 <https://github.com/Olmectron/nx2-flow/releases/download/v0.8.2/kaihen-nx2-fork-20261208.1.zip>）
 - libhaze：<https://github.com/neofaucheur/libhaze>

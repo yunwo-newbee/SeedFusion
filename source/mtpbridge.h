@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+﻿/* SPDX-License-Identifier: GPL-2.0-only */
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -19,6 +19,8 @@ const char *seedmtp_last_name(void);
 struct StreamSrc *seedmtp_stream_active(void);
 const char *seedmtp_stream_name(void);
 bool seedmtp_stream_install_sd(void);
+int seedmtp_stream_action(void);
+const char *seedmtp_stream_path(void);
 void seedmtp_stream_done(void);
 
 /* Copy progress for the plain delivery storages (the ones that are not streamed

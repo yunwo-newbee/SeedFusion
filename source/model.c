@@ -496,6 +496,14 @@ static void log_abort_record(const Library *L, const Host *h, const void *rec, s
     free(seen);
 }
 
+static void learn_own_edition(void) {
+    static bool done;
+    if (done) return;
+    done = true;
+    uint64_t own = plat_own_program(), app = edition_app(own);
+    if (app && !home_is_ours(app)) hosts_learn_edition(own, lib_console_name(app));
+}
+
 void lib_load(Library *L) {
     lib_free(L);
     mkdirs(VFS_SD, GAMES_DIR);
@@ -504,6 +512,7 @@ void lib_load(Library *L) {
     L->old_loader = vfs_stat(VFS_SD, OLD_LOADER, &od, NULL) == 0;
     hosts_load(&L->hs);
     hosts_import(&L->hs);
+    learn_own_edition();
     for (int i = 0; i < L->hs.count; i++) hosts_request(&L->hs.list[i]);
     read_state(L);
     for (int i = 0; i < L->hs.count; i++) host_follow(&L->hs.list[i]);
@@ -598,7 +607,7 @@ void lib_load(Library *L) {
         uint64_t program = 0;
         if (act && act->romfs_size >= 0 && act->romfs_size != h->overlay_romfs) {
             program = folder_program(h->dir);
-            if (program && (program == act->title_id || program == h->id)) {
+            if (program && (program == act->title_id || program == h->run)) {
                 host_note("host %s: %s's romfs.bin is %lld bytes, game.ini said %lld; exefs.nsp is program %016llx, "
                           "so it is that game", h->hex, act->id, (long long)h->overlay_romfs, (long long)act->romfs_size,
                           (unsigned long long)program);
@@ -634,7 +643,7 @@ void lib_load(Library *L) {
         if (act) {
             act->host = hi;
             record_sizes(act, h->overlay_romfs, h->overlay_exefs);
-            host_dress(h, same_s2_app(act->title_id, h->id));
+            host_dress(h, same_s2_app(act->title_id, h->run));
         } else {
             if (!program) program = folder_program(h->dir);
             host_note("host %s: SeedSwap doesn't know the game in %s (state.ini says \"%s\", romfs.bin %lld bytes, "
@@ -984,7 +993,7 @@ static bool plain_id(const char *id) {
 }
 
 static bool same_s2_app(uint64_t game_id, uint64_t host_id) {
-    return game_id && (game_id == host_id || ((game_id >> 56) == 0x04 && (game_id & ~0xFFFull) == host_id));
+    return game_id && (game_id == host_id || ((game_id >> 56) == 0x04 && (game_id & ~0xFFFull) == (host_id & ~0xFFFull)));
 }
 
 const char *lib_delete_blocker(const Library *L, int idx) {
@@ -995,7 +1004,7 @@ const char *lib_delete_blocker(const Library *L, int idx) {
     if (!plain_id(g->id)) return "该条目的文件夹名异常，请手动删除。";
     if (L->journal_pending) return "上次切换未完成，请先查看 runlog。";
     const Host *h = holding_host(L, g);
-    if (h && same_s2_app(g->title_id, h->id))
+    if (h && h->run == h->id && same_s2_app(g->title_id, h->id))
         snprintf(why, sizeof(why), "%s 已在主页上，请先从主页移除。", g->name);
     else if (h)
         snprintf(why, sizeof(why), "%s 现在位于 %s。请先在 %s 中放入其他游戏，或将 %s 切回它自身。",
@@ -1099,11 +1108,15 @@ bool lib_mods_apply(Library *L, int idx, const ModSet *set, ProgressFn cb, ModRe
 static const AppEntry *console_apps(int *n) {
     static AppEntry *apps;
     static int napps = -1;
-    if (napps < 0) {
-        napps = apps_list(&apps);
-        if (napps < 0) napps = 0;
+    int have = __atomic_load_n(&napps, __ATOMIC_ACQUIRE);
+    if (have < 0) {
+        AppEntry *list = NULL;
+        have = apps_list(&list);
+        if (have < 0) have = 0;
+        apps = list;
+        __atomic_store_n(&napps, have, __ATOMIC_RELEASE);
     }
-    *n = napps;
+    *n = have;
     return apps;
 }
 
@@ -1156,6 +1169,26 @@ bool lib_is_edition(uint64_t id) {
     int n;
     const AppEntry *apps = console_apps(&n);
     return edition_in(apps, n, id);
+}
+
+uint64_t lib_edition_program(uint64_t id) {
+    int n;
+    const AppEntry *apps = console_apps(&n);
+    for (int i = 0; i < n; i++)
+        if (apps[i].id == id) return apps[i].edition;
+    return 0;
+}
+
+void lib_learn_editions(char *unread, size_t n) {
+    int count;
+    const AppEntry *apps = console_apps(&count);
+    unread[0] = 0;
+    for (int i = 0; i < count; i++) {
+        if (!apps[i].edition || home_is_ours(apps[i].id) || hosts_learn_edition(apps[i].edition, apps[i].name) || unread[0])
+            continue;
+        if (apps[i].name[0]) snprintf(unread, n, "%s", apps[i].name);
+        else snprintf(unread, n, "%016llx", (unsigned long long)apps[i].id);
+    }
 }
 
 bool lib_name_ok(const char *s) {
@@ -1216,7 +1249,7 @@ const char *lib_kaihen_blocker(const Library *L, const KaihenTitle *t) {
     if (!L->hs.klfs_on) return lib_klfs_off(L);
     for (int i = 0; i < L->hs.count; i++) {
         const Host *h = &L->hs.list[i];
-        if ((h->id & ~0xfffull) != (t->id & ~0xfffull) || !h->overlay_present) continue;
+        if ((h->run & ~0xfffull) != (t->id & ~0xfffull) || !h->overlay_present) continue;
         snprintf(why, sizeof(why), "%s 中装有游戏，请先将该宿主切回它自身。", h->name);
         return why;
     }
@@ -1225,7 +1258,7 @@ const char *lib_kaihen_blocker(const Library *L, const KaihenTitle *t) {
 
 bool lib_self_hosted(const Library *L, const Game *g) {
     const Host *H = lib_host(L);
-    return H && !g->builtin && same_s2_app(g->title_id, H->id);
+    return H && !g->builtin && same_s2_app(g->title_id, H->run);
 }
 
 static bool switch_own(const Library *L, int idx) {
@@ -1246,17 +1279,30 @@ static const char *switch_blocker(const Library *L, int idx, bool moving) {
         return why;
     }
     if (!g->builtin) {
-        unsigned hns = (unsigned)(H->id >> 56), gns = (unsigned)(g->title_id >> 56);
+        unsigned hns = (unsigned)(H->run >> 56), gns = (unsigned)(g->title_id >> 56);
+        if (H->edition == EDITION_STUCK) {
+            snprintf(why, sizeof(why), "%s 现在会启动它的另一个版本，放进其中的游戏不会运行。请先把 %s 切回它自身。",
+                     H->name, H->name);
+            return why;
+        }
+        if (H->edition == EDITION_ASK) {
+            snprintf(why, sizeof(why), "%s 带有 Switch 2 版，但 SeedSwap 还不知道启动的是不是这个版本。启动它时按住 R，"
+                     "并从它里面打开一次 SeedSwap。", H->name);
+            return why;
+        }
         if (!g->title_id && hns != 0x01)
             return "SeedSwap 不知道该游戏的标题 ID，无法放入 Switch 2 宿主。";
         if (g->title_id && gns != hns) {
-            snprintf(why, sizeof(why), "%s 是 Switch %s 游戏，只能运行 Switch %s 游戏。", H->name,
-                     hns == 0x01 ? "1" : "2", hns == 0x01 ? "1" : "2");
+            if (H->edition == EDITION_S2)
+                snprintf(why, sizeof(why), "%s 启动的是它的 Switch 2 版，因此只能运行 Switch 2 游戏。", H->name);
+            else
+                snprintf(why, sizeof(why), "%s 是 Switch %s 游戏，只能运行 Switch %s 游戏。", H->name,
+                         hns == 0x01 ? "1" : "2", hns == 0x01 ? "1" : "2");
             return why;
         }
-        if (hns == 0x01 && lib_is_edition(H->id)) {
-            snprintf(why, sizeof(why), "%s has its Switch 2 Edition installed, which starts instead, so it can't run "
-                     "another game. Choose another host (-).", H->name);
+        if (hns == 0x01 && H->edition != EDITION_S1 && lib_is_edition(H->id)) {
+            snprintf(why, sizeof(why), "%s 已安装 Switch 2 版，启动时会运行该版本，因此无法运行其他游戏。请另选一个宿主（-）。",
+                     H->name);
             return why;
         }
     }
@@ -1487,7 +1533,7 @@ bool lib_host_adds_settings(const Game *g, const Host *H, char *desc, size_t n) 
     CompatWords host, own;
     char why[200];
     desc[0] = 0;
-    if (g->builtin || !g->title_id || cw_for_game(H->id, H->id, 0, &host, why, sizeof(why)) != CW_FOUND) return false;
+    if (g->builtin || !g->title_id || cw_for_game(H->run, H->run, 0, &host, why, sizeof(why)) != CW_FOUND) return false;
     uint64_t game[CW_FIELDS] = {0}, extra[CW_FIELDS];
     if (g->has_compat_words) memcpy(game, g->compat_words, sizeof(game));
     else if (cw_for_game(g->title_id, g->title_id, g->version_code > 0 ? (uint64_t)g->version_code : 0, &own, why,
@@ -1830,7 +1876,7 @@ bool lib_switch(Library *L, int idx, ProgressFn cb, char *err, size_t errn) {
         snprintf(exefs, sizeof(exefs), "%s/exefs.nsp", gdir);
         int changes = 0;
         char e2[300] = "";
-        if (H->id >> 56 == 0x04) {
+        if (H->run >> 56 == 0x04) {
         } else if (!hosts_patch_check(exefs, gdir, H->id, &changes, cb, e2, sizeof(e2))) {
             app_log("host patch check: %s", e2);
             snprintf(L->switch_note, sizeof(L->switch_note), "%s", e2);
@@ -1963,7 +2009,7 @@ bool lib_adopt_unknown(Library *L, int idx, char *err, size_t errn) {
     bool copy = false;
     for (int i = 0; i < L->count; i++)
         copy |= !L->games[i].unknown && !L->games[i].builtin && L->games[i].title_id == program;
-    if (program == h->id && !copy) program = 0;
+    if (program == h->run && !copy) program = 0;
     char id[24] = "", gdir[160] = "", when[32];
     for (int n = 1; n < 100 && !id[0]; n++) {
         if (!program) snprintf(id, sizeof(id), "kept-%d", n);
@@ -2086,6 +2132,10 @@ int lib_host_candidates(const Library *L, AppEntry **out) {
         unsigned ns = (unsigned)(id >> 56);
         if (hosts_find(&L->hs, id) >= 0 || (ns != 0x01 && ns != 0x04) || (id & 0xfff)) continue;
         if (L->hs.klfs_on && !klfs_serves(id)) continue;
+        if (EDITION_HOSTS && all[i].edition) {
+            if (grow(out, &cap, k + 1, sizeof(AppEntry))) (*out)[k++] = all[i];
+            continue;
+        }
         if (edition_in(all, n, id)) {
             editions++;
             continue;

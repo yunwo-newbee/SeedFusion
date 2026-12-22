@@ -1,18 +1,19 @@
-ifeq ($(strip $(DEVKITPRO)),)
+﻿ifeq ($(strip $(DEVKITPRO)),)
 $(error "Please set DEVKITPRO in your environment")
 endif
 
 TARGET := SeedFusion
-APP_VERSION := 1.0.3
-VERSION := 1.11.0
+APP_VERSION := 1.0.5
+VERSION := 1.12.0
 ADD_TO_HOME := 1
+EDITION_HOSTS := 0
 BUILD := build
 PREFIX := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
 include $(DEVKITPRO)/libounce/switch2_cpu.mk
 
 ARCH := $(SWITCH2_CPU) -mtp=soft -fPIE
 CFLAGS := $(ARCH) -std=gnu11 -O2 -Wall -Wextra -Wno-format-truncation -ffunction-sections -fdata-sections \
-    -D__SWITCH__ -D__SWITCH2__ -DADD_TO_HOME=$(ADD_TO_HOME) -DSEEDSWAP_VERSION=\"$(VERSION)\" -DAPP_VERSION=\"$(APP_VERSION)\" \
+    -D__SWITCH__ -D__SWITCH2__ -DADD_TO_HOME=$(ADD_TO_HOME) -DEDITION_HOSTS=$(EDITION_HOSTS) -DSEEDSWAP_VERSION=\"$(VERSION)\" -DAPP_VERSION=\"$(APP_VERSION)\" \
     -I$(DEVKITPRO)/portlibs/switch2/include -I$(DEVKITPRO)/libounce/include -I$(DEVKITPRO)/portlibs/switch/include \
     -Isource -Ilibhaze/include -Ithird_party/fatfs
 CXXFLAGS := $(ARCH) -std=gnu++23 -O2 -Wall -Wextra -Wno-format-truncation -ffunction-sections -fdata-sections -fno-rtti \

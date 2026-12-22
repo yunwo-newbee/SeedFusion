@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+﻿// SPDX-License-Identifier: GPL-2.0-only
 /* English UI texts compiled into the NRO. Looked up locally at draw time;
  * the app never contacts a network service for translation. */
 #include "i18n.h"
@@ -345,7 +345,7 @@ const I18nPair i18n_exact[] = {
     {"已经查过一遍 U 盘", "Checked the USB drive already"},
     {"已被排除的用户过多。", "Too many users excluded."},
     {"已转换：", "Converted:"},
-    {"已连接电脑 · 等文件：拖进“转换至SD”盘", "PC connected · waiting for files: drag them onto the \"Convert to SD\" drive"},
+    {"已连接电脑 · 拖进「转换至SD」或「Add Home」盘", "PC connected · drag packages onto \"Convert to SD\" or \"Add Home\""},
     {"库中没有的游戏", "No games in the library"},
     {"库中的副本将被删除。", "The library copy will be deleted."},
     {"库中的游戏未被改动。", "The game in the library was not changed."},
@@ -405,7 +405,7 @@ const I18nPair i18n_exact[] = {
     {"搬回来了，但没启动", "Moved back, but did not launch"},
     {"搬走后它就不在 SD 卡上了，到时在库里选中它按 A 就能搬回来并启动。", "After moving it, it is no longer on the SD card; select it in the library and press A to move it back and launch it."},
     {"撤销", "Undo"},
-    {"收件箱是空的。把游戏拖进“转换至SD”盘即可。", "The inbox is empty. Drag a game onto the \"Convert to SD\" drive."},
+    {"收件箱是空的。把游戏拖进「转换至SD」或「Add Home」盘即可。", "The inbox is empty. Drag a game onto \"Convert to SD\" or \"Add Home\"."},
     {"文件", "File"},
     {"文件不在 SD 卡上", "Files are not on the SD card"},
     {"文件不在库目录里", "Files are not in the library folder"},
@@ -608,7 +608,7 @@ const I18nPair i18n_exact[] = {
     {"用宿主签名在机身内存中重新安装。", "Reinstall into system memory with the host signature."},
     {"用户 ID", "User ID"},
     {"由 kaiHEN 的 nx2 边跑边读。\n\n", "Read on the fly by kaiHEN's nx2.\n\n"},
-    {"电脑上打开 Switch 的 MTP 盘，把包拖进「转换至SD」；接收和转换都在这里显示。", "Open the Switch's MTP drives on the PC and drag packages onto \"Convert to SD\"; receiving and converting are shown here."},
+    {"电脑上打开 Switch 的 MTP 盘，把包拖进「转换至SD」转库，或拖进「Add Home」装到主页；进度在这里显示。", "Open the Switch's MTP drives on the PC; drag packages onto \"Convert to SD\" for the library or \"Add Home\" to install to HOME. Progress is shown here."},
     {"电脑上能看到它们了；本次不自动转，退出后用 SeedSwap 安装或自己删", "The PC can see them now; not converted automatically this time. Install them with SeedSwap or delete them yourself after exiting."},
     {"电脑已连接，空闲", "PC connected, idle"},
     {"界面：U盘转换", "UI: USB convert"},
@@ -706,7 +706,7 @@ const I18nPair i18n_exact[] = {
     {"转换至 SD 卡", "Convert to SD card"},
     {"转换至 U 盘", "Convert to USB drive"},
     {"转换至SD", "Convert to SD"},
-    {"转换至SD：收完自动转进库，源包不占卡上空间", "Convert to SD: converts into the library when received; source package uses no card space"},
+    {"转换至SD：收完进库；Add Home：收完装到主页（NUP不占卡）", "Convert to SD: library on receipt; Add Home: installs to HOME (NUP uses no card space)"},
     {"转换进库", "Convert to library"},
     {"转换：读包里的计划", "Convert: reading plan from package"},
     {"转进 SD 卡的库；盘上这个包原样留着。转完在库页里跑。", "Into the library on the SD card; the package on the drive is left as is. Run it from the Library tab when done."},
@@ -771,6 +771,13 @@ const I18nPair i18n_exact[] = {
     {"全关", "All off"},
     {"尚无金手指", "No cheats yet"},
     {"推荐使用 .pchtxt：文件名可自由取名，补丁里已写明 Build ID。.ips / .ips32 需以 Build ID 或模块名命名。", "Recommended: .pchtxt lets you use any filename because the patch identifies its Build ID itself. .ips / .ips32 must be named after the Build ID or module name."},
+    {"  \xe2\x80\xa2  Switch 2 版", "  \xe2\x80\xa2  Switch 2 Edition"},
+    {"  \xe2\x80\xa2  从它启动一次 SeedSwap", "  \xe2\x80\xa2  open SeedSwap from it once"},
+    {"  \xe2\x80\xa2  该游戏不会启动", "  \xe2\x80\xa2  this game never runs"},
+    {"尚未设置  \xe2\x80\xa2  Switch 2 版", "Not set up yet  \xe2\x80\xa2  Switch 2 Edition"},
+    {"安装未完成", "Its install didn't finish"},
+    {"安装未完成。请先从主页移除，再重新添加。", "Its install didn't finish. Remove it from HOME, then add it again."},
+    {"在把游戏切进去之前，它仍以自身身份运行。无需重启。 它带有 Switch 2 版：启动它时按住 R，并从它里面打开一次 SeedSwap，这样 SeedSwap 才知道它能运行哪些游戏。", "Until the game is switched into it, it runs as itself. No restart needed. It has a Switch 2 Edition: hold R while you start it and open SeedSwap from there once, so SeedSwap knows which games it runs."},
 };
 const int i18n_exact_count = (int)(sizeof(i18n_exact) / sizeof(i18n_exact[0]));
 
@@ -1239,5 +1246,11 @@ const I18nTemplate i18n_templates[] = {
     {"页：%s（上一页是崩溃现场时，这一行就是它）", "Page: \037A (if the previous page is the crash site, this line is it)", 2, {"页：", "（上一页是崩溃现场时，这一行就是它）"}},
     {"，替换 %s（存档已保留）", ", replacing \037A (saves kept)", 2, {"，替换 ", "（存档已保留）"}},
     {"将金手指文件（.pchtxt / .ips / .ips32）放入 SD:%s/<标题 ID>/ 下，按 A 开启或选择，按 X 写入游戏，重启游戏后生效；标题 ID 见游戏库页面。", "Put cheat files (.pchtxt / .ips / .ips32) under SD:\037A/<Title ID>/. Press A to toggle or choose cheats and X to write them into the game; restart the game to take effect. Title IDs are shown on the Library tab.", 2, {"将金手指文件（.pchtxt / .ips / .ips32）放入 SD:", "/<标题 ID>/ 下，按 A 开启或选择，按 X 写入游戏，重启游戏后生效；标题 ID 见游戏库页面。"}},
+    {"%s 已安装 Switch 2 版，启动时会运行该版本，因此无法运行其他游戏。请另选一个宿主（-）。", "\037A has its Switch 2 Edition installed, which starts instead, so it can't run another game. Choose another host (-).", 2, {"", " 已安装 Switch 2 版，启动时会运行该版本，因此无法运行其他游戏。请另选一个宿主（-）。"}},
+    {"%s 现在会启动它的另一个版本，放进其中的游戏不会运行。请先把 %s 切回它自身。", "\037A starts another version of itself now, so the game in it never runs. Switch \037B back to itself first.", 3, {"", " 现在会启动它的另一个版本，放进其中的游戏不会运行。请先把 ", " 切回它自身。"}},
+    {"%s 带有 Switch 2 版，但 SeedSwap 还不知道启动的是不是这个版本。启动它时按住 R，并从它里面打开一次 SeedSwap。", "\037A has a Switch 2 Edition, and SeedSwap doesn't know yet if that's the version that starts. Hold R while you start it and open SeedSwap from there once.", 2, {"", " 带有 Switch 2 版，但 SeedSwap 还不知道启动的是不是这个版本。启动它时按住 R，并从它里面打开一次 SeedSwap。"}},
+    {"%s 启动的是它的 Switch 2 版，因此只能运行 Switch 2 游戏。", "\037A starts its Switch 2 Edition, so it only runs Switch 2 games.", 2, {"", " 启动的是它的 Switch 2 版，因此只能运行 Switch 2 游戏。"}},
+    {"你现有的 Switch %c 宿主都无法为该游戏签名：它们的签名不允许这个程序 ID，启动时会以 2009-0009 关闭。请在宿主（-）中再添加一个 Switch %c 游戏后重试。", "None of your Switch \037A hosts can sign for this game: their signatures don't allow its program ID, so it would close with 2009-0009. Add another Switch \037B game in Hosts (-) and try again.", 3, {"你现有的 Switch ", " 宿主都无法为该游戏签名：它们的签名不允许这个程序 ID，启动时会以 2009-0009 关闭。请在宿主（-）中再添加一个 Switch ", " 游戏后重试。"}},
+    {"该游戏需要一个已安装的 Switch 2 游戏提供签名。%s 带有 Switch 2 版，但 SeedSwap 无法读取它。启动它时按住 R，并从它里面打开一次 SeedSwap 后再试。", "This game needs the signature of an installed Switch 2 game. \037A has a Switch 2 Edition, but SeedSwap couldn't read it. Hold R while you start it, open SeedSwap from there once and try again.", 2, {"该游戏需要一个已安装的 Switch 2 游戏提供签名。", " 带有 Switch 2 版，但 SeedSwap 无法读取它。启动它时按住 R，并从它里面打开一次 SeedSwap 后再试。"}},
 };
 const int i18n_template_count = (int)(sizeof(i18n_templates) / sizeof(i18n_templates[0]));

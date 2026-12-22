@@ -634,7 +634,11 @@ static void host_line(int i, char *out, size_t n) {
     const char *game = "自身";
     for (int k = 0; k < L->count; k++)
         if (!L->games[k].builtin && L->games[k].host == i) game = L->games[k].name;
-    snprintf(out, n, "%s%s%s", game,
+    const char *edition = h->edition == EDITION_S2      ? "  \xe2\x80\xa2  Switch 2 版"
+                          : h->edition == EDITION_ASK   ? "  \xe2\x80\xa2  从它启动一次 SeedSwap"
+                          : h->edition == EDITION_STUCK ? "  \xe2\x80\xa2  该游戏不会启动"
+                                                        : "";
+    snprintf(out, n, "%s%s%s%s", game, edition,
              !h->klfs ? (L->hs.klfs_on ? "  \\xe2\\x80\\xa2  需要更新的 kaiHEN" : "  \\xe2\\x80\\xa2  需要 kaiHEN 的 LayeredFS") : "",
              L->play_user_set && !h->user_save ? "  \\xe2\\x80\\xa2  游玩用户尚无存档" : "");
 }
@@ -886,13 +890,13 @@ static void draw_dialog(void) {
             snprintf(move_sub, sizeof(move_sub), "仅主页部分移动；游戏文件留在库中。");
         else
             snprintf(move_sub, sizeof(move_sub), "已安装的文件复制到该处，再从原存储移除。");
-        const char *labels[7] = {"从主页移除", "隐藏更新提示", "更换图标", "添加 DLC",
+        const char *labels[7] = {"修复主页条目", "隐藏更新提示", "更换图标", "添加 DLC",
                                  broken ? "修复安装" : to_nand ? "移动到机身内存" : "移动到 SD 卡",
-                                 "删除残留文件", "修复主页条目"};
-        const char *subs[7] = {"该处的存档会保留。", "主页将不再提示更新。",
+                                 "删除残留文件", "从主页移除"};
+        const char *subs[7] = {"主页提示数据损坏时使用。", "主页将不再提示更新。",
                                "下载一个或选择一张图片。", dlc, move_sub,
                                "此安装不再需要的本体文件与库中副本。",
-                               "主页提示数据损坏时使用。"};
+                               "该处的存档会保留。"};
         for (int i = 0; i < 7; i++) {
             Rect row = {r.x + pad, y + 32 + 58 * i, w - pad * 2, 52};
             card_row(row, i == U.home_action_sel, false);
@@ -1024,7 +1028,8 @@ static void draw_dialog(void) {
                 const AppEntry *a = &U.apps[U.host_rows[i].i];
                 hosts_hex(a->id, hex);
                 gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - 32, C_TEXT, a->name[0] ? a->name : hex);
-                gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - 32, C_FAINT, "尚未设置");
+                gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - 32, C_FAINT,
+                                  a->edition ? "尚未设置  \xe2\x80\xa2  Switch 2 版" : "尚未设置");
                 continue;
             }
             int hi = U.host_rows[i].i;
@@ -2791,7 +2796,8 @@ static void add_host_confirm(int app) {
     U.dlg = DLG_CONFIRM;
     U.dlg_color = C_ACCENT;
     snprintf(U.dlg_title, sizeof(U.dlg_title), "将 %s 用作宿主吗？", a->name[0] ? a->name : hex);
-    snprintf(U.dlg_body, sizeof(U.dlg_body), "在把游戏切进去之前，它仍以自身身份运行。无需重启。");
+    snprintf(U.dlg_body, sizeof(U.dlg_body), "在把游戏切进去之前，它仍以自身身份运行。无需重启。%s",
+             a->edition ? " 它带有 Switch 2 版：启动它时按住 R，并从它里面打开一次 SeedSwap，这样 SeedSwap 才知道它能运行哪些游戏。" : "");
 }
 
 static void hosts_choose(void) {
@@ -4130,7 +4136,8 @@ static void draw_home(void) {
         char sub[200];
         snprintf(sub, sizeof(sub), "%s%s%s", ver, h->signer[0] ? "  |  " : "", h->signer[0] ? h->signer : "");
         gfx_text_ellipsis(FONT_BODY_BOLD, r.x + 94, r.y + 14, r.w - 112, C_TEXT, h->name[0] ? h->name : "未命名");
-        gfx_text_ellipsis(FONT_SMALL, r.x + 94, r.y + 48, r.w - 112, C_DIM, sub);
+        gfx_text_ellipsis(FONT_SMALL, r.x + 94, r.y + 48, r.w - 112, h->complete ? C_DIM : C_BAD,
+                          h->complete ? sub : "安装未完成");
     }
     scrollbar(area, U.scroll[TAB_HOME], rows, per);
 
@@ -4171,6 +4178,8 @@ static void draw_home(void) {
         info_row(x, y, w, "签名", h->signer, C_TEXT);
         y += INFO_H;
     }
+    if (!h->complete)
+        gfx_text_wrap(FONT_BODY, x, y + 14, w, 4, C_BAD, "安装未完成。请先从主页移除，再重新添加。");
 }
 
 static void convert_activate(void) {
@@ -5108,7 +5117,7 @@ bool ui_input(uint64_t b) {
         if ((b & BTN_A) && U.home_action_sel == 2) home_icon_open();
         else if ((b & BTN_A) && U.home_action_sel == 3) home_dlc_offer();
         else if ((b & BTN_A) && U.home_action_sel == 5) home_clean_open();
-        else if ((b & BTN_A) && U.home_action_sel == 6) {
+        else if ((b & BTN_A) && U.home_action_sel == 0) {
             U.act = ACT_HOME_REPAIR;
             U.dlg = DLG_CONFIRM;
             U.dlg_color = C_ACCENT;
@@ -5135,7 +5144,7 @@ bool ui_input(uint64_t b) {
                              code_only ? "\\n\\n其游戏文件仍保留在 SD 卡的库中副本内。" : "");
             }
         } else if (b & BTN_A) {
-            bool rm = U.home_action_sel == 0;
+            bool rm = U.home_action_sel == 6;
             U.act = rm ? ACT_HOME_REMOVE : ACT_HOME_UPDATE_PROMPT;
             U.dlg = DLG_CONFIRM;
             U.dlg_color = rm ? C_WARN : C_ACCENT;

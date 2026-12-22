@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+﻿/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * MTP server (libhaze) that publishes the SD card plus three SeedSwap delivery
  * storages, so games can be copied straight into the inbox that means what the
@@ -40,10 +40,14 @@ namespace {
     constexpr uint64_t StreamRamLimit      = 320ull << 20;
     constexpr const char *InboxInstallSd   = "/switch/seedswap/inbox/install-sd";
     constexpr const char *InboxInstallNand = "/switch/seedswap/inbox/install-nand";
+    constexpr const char *InboxHomeSd      = "/switch/seedswap/inbox/addhome-sd";
+    constexpr const char *InboxHomeNand    = "/switch/seedswap/inbox/addhome-nand";
 
     constexpr const char *PrefixConvert     = "seedswap-convert:/";
     constexpr const char *PrefixInstallSd   = "seedswap-installsd:/";
     constexpr const char *PrefixInstallNand = "seedswap-installnand:/";
+    constexpr const char *PrefixHomeSd      = "seedswap-addhome-sd:/";
+    constexpr const char *PrefixHomeNand    = "seedswap-addhome-nand:/";
 
     /* RAM the streaming source may use: the start of the dump is pinned so the
      * converter can re-read its tables, the tail is a sliding window. */
@@ -56,6 +60,7 @@ namespace {
         bool write_error = false;
         bool write_seen = false;
         bool install_sd = false;
+        int action = 0;
         char full[FS_MAX_PATH] = "";
         char name[FS_MAX_PATH] = "";
     };
@@ -569,9 +574,14 @@ namespace {
             }
             seedmtp_mark("mtp:路径已换算");
 
-            /* Only a .nup streams from the install storage: an .nsp or .xci still
-             * has to land on the card whole, because it is unpacked twice. */
-            if (std::strstr(full, InboxInstallSd) != nullptr) {
+            /* Only a .nup streams from the Add Home storages: an .nsp or .xci
+             * still has to land on the card whole before it can be installed. */
+            const bool addhome = std::strstr(full, InboxHomeSd) != nullptr ||
+                                 std::strstr(full, InboxHomeNand) != nullptr;
+            if (addhome) {
+                const char *dot = std::strrchr(full, '.');
+                if (dot == nullptr || strcasecmp(dot, ".nup") != 0) return FsInbox::CreateFile(path, size);
+            } else if (std::strstr(full, InboxInstallSd) != nullptr) {
                 const char *dot = std::strrchr(full, '.');
                 if (dot == nullptr || strcasecmp(dot, ".nup") != 0) return FsInbox::CreateFile(path, size);
             }
@@ -611,6 +621,9 @@ namespace {
             g_job.write_error = false;
             g_job.write_seen = false;
             g_job.install_sd = std::strstr(full, InboxInstallSd) != nullptr;
+            g_job.action = std::strstr(full, InboxHomeSd) != nullptr ? 1
+                         : std::strstr(full, InboxHomeNand) != nullptr ? 2
+                         : g_job.install_sd ? 1 : 0;
             std::snprintf(g_job.full, sizeof(g_job.full), "%s", full);
             const char *nm = std::strrchr(full, '/');
             std::snprintf(g_job.name, sizeof(g_job.name), "%s", nm ? nm + 1 : full);
@@ -815,6 +828,8 @@ bool seedmtp_start(void) {
     }
     ensure_directory(InboxInstallSd);
     ensure_directory(InboxInstallNand);
+    ensure_directory(InboxHomeSd);
+    ensure_directory(InboxHomeNand);
 
     mutexInit(&g_mutex);
 
@@ -825,6 +840,8 @@ bool seedmtp_start(void) {
     g_entries.clear();
     g_entries.emplace_back(std::make_shared<FsSdmc>());
     g_entries.emplace_back(std::make_shared<FsStreamInbox>(PrefixConvert, InboxConvert, "转换至SD [convert]"));
+    g_entries.emplace_back(std::make_shared<FsStreamInbox>(PrefixHomeSd, InboxHomeSd, "Add Home (SD)"));
+    g_entries.emplace_back(std::make_shared<FsStreamInbox>(PrefixHomeNand, InboxHomeNand, "Add Home (Internal)"));
 
     seedmtp_mark("mtp:启动服务器");
     g_ready = haze::Initialize(callbackHandler, g_entries, 0x057e, 0x201d, "SeedFusion", false);
@@ -861,6 +878,10 @@ const char *seedmtp_stream_name(void) { return g_job.name; }
 
 bool seedmtp_stream_install_sd(void) { return g_job.install_sd; }
 
+int seedmtp_stream_action(void) { return g_job.action; }
+
+const char *seedmtp_stream_path(void) { return g_job.full; }
+
 void seedmtp_stream_done(void) {
     StreamSrc *s;
     char path[FS_MAX_PATH];
@@ -894,6 +915,7 @@ void seedmtp_stream_done(void) {
     mutexLock(&g_mutex);
     g_job.src = nullptr;
     g_job.name[0] = 0;
+    g_job.action = 0;
     if (g_job.retired) {
         stream_free(g_job.retired);
     }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+﻿// SPDX-License-Identifier: GPL-2.0-only
 /*
  * SeedMTP - MTP server with a built-in SeedSwap converter.
  *
@@ -35,6 +35,8 @@
 #define INBOX_CONVERT      "/switch/seedswap/inbox/convert"
 #define INBOX_INSTALL_SD   "/switch/seedswap/inbox/install-sd"
 #define INBOX_INSTALL_NAND "/switch/seedswap/inbox/install-nand"
+#define INBOX_HOME_SD      "/switch/seedswap/inbox/addhome-sd"
+#define INBOX_HOME_NAND    "/switch/seedswap/inbox/addhome-nand"
 
 #define C_BG_TOP HEX(0x171a23)
 #define C_BG HEX(0x101218)
@@ -51,13 +53,12 @@
 
 typedef enum { ACT_CONVERT, ACT_INSTALL_SD, ACT_INSTALL_NAND } Action;
 
-/* One delivery storage: it converts into the SeedSwap library. The old
- * "install to SD" storage is gone with the whole install route. */
-#define DRIVES 1
+/* Delivery storages: Convert to SD, Add Home to SD, Add Home to Internal. */
+#define DRIVES 3
 
-static const char *DIRS[DRIVES] = {INBOX_CONVERT};
-static const char *DIR_NAMES[DRIVES] = {"转换至SD"};
-static const Action ACTS[DRIVES] = {ACT_CONVERT};
+static const char *DIRS[DRIVES] = {INBOX_CONVERT, INBOX_HOME_SD, INBOX_HOME_NAND};
+static const char *DIR_NAMES[DRIVES] = {"转换至SD", "Add Home (SD)", "Add Home (Internal)"};
+static const Action ACTS[DRIVES] = {ACT_CONVERT, ACT_INSTALL_SD, ACT_INSTALL_NAND};
 
 static Library L;
 static char KEYS[SS_PATH_MAX + 24];
@@ -382,11 +383,11 @@ static void draw_frame(void) {
             snprintf(line, sizeof(line), "已连接 · 接收 %s  %llu MB",
                      seedmtp_stream_name(), got >> 20);
     } else if (connected)
-        snprintf(line, sizeof(line), "已连接电脑 · 等文件：拖进“转换至SD”盘");
+        snprintf(line, sizeof(line), "已连接电脑 · 拖进「转换至SD」或「Add Home」盘");
     else snprintf(line, sizeof(line), "MTP 已就绪 · 插上 USB 线，会看到 microSD 卡和投递盘");
     gfx_text(FONT_BODY, 92, 118 + 14, ready ? C_TEXT : C_BAD, line);
     gfx_text(FONT_SMALL, 92, 118 + 14 + gfx_line_height(FONT_BODY) + 6, C_DIM,
-             "转换至SD：收完自动转进库，源包不占卡上空间");
+             "转换至SD：收完进库；Add Home：收完装到主页（NUP不占卡）");
 
     /* Room line: how big the waiting package is, what the card really has left
      * and what the job will actually consume. Without it a refused run only
@@ -469,7 +470,7 @@ static void draw_frame(void) {
             gfx_text(FONT_SMALL, 48, py + 8 + gfx_line_height(FONT_BODY) + 4, C_DIM,
                      "电脑上能看到它们了；本次不自动转，退出后用 SeedSwap 安装或自己删");
         } else {
-            gfx_text(FONT_BODY, 48, py + 8, C_DIM, "收件箱是空的。把游戏拖进“转换至SD”盘即可。");
+            gfx_text(FONT_BODY, 48, py + 8, C_DIM, "收件箱是空的。把游戏拖进「转换至SD」或「Add Home」盘即可。");
         }
     } else {
         gfx_text(FONT_BODY, 48, py + 8, C_ACCENT, "发现待处理文件，拷完后会自动开始");
@@ -563,10 +564,15 @@ static bool convert_dump(const char *path, uint64_t *app_id_out, int64_t *versio
 /* Converts a package into the library for an install run, but skips what the
  * library already holds at the same version: a game already converted does not
  * need its gigabytes copied again just to get a home menu entry. */
-static bool install_convert_library(const char *path, const char *brief, char *err, size_t errn) {
+static bool install_convert_library(const char *path, const char *brief, uint64_t *app_id_out, bool *fresh_out,
+                                   char *err, size_t errn) {
     ConvertPlan plan;
     memset(&plan, 0, sizeof(plan));
     if (!convert_plan(&L, path, NULL, KEYS, &plan, err, errn)) return false;
+
+    char lib_dir[200] = "";
+    if (plan.app_id) snprintf(lib_dir, sizeof(lib_dir), "%s/%016llx", GAMES_DIR, (unsigned long long)plan.app_id);
+    const bool existed = lib_dir[0] && vfs_stat(VFS_SD, lib_dir, NULL, NULL) == 0;
 
     int done = 0, same = 0;
     snprintf(HEAD, sizeof(HEAD), "正在转换 %s", plan.count > 0 ? plan.programs[0].name : brief);
@@ -595,6 +601,8 @@ static bool install_convert_library(const char *path, const char *brief, char *e
         snprintf(err, errn, "没有可转换的内容");
         return false;
     }
+    if (app_id_out) *app_id_out = plan.app_id;
+    if (fresh_out) *fresh_out = !existed && done > 0;
     return true;
 }
 
@@ -665,78 +673,78 @@ static bool install_dump(const char *path, Action act, char *err, size_t errn) {
     const char *slash = strrchr(path, '/');
     const char *brief = slash ? slash + 1 : path;
 
-    if (nup_is_name(path)) {
-        if (t.where == HOME_SD) {
-            /* The library copy is the game itself here, so it has to be able to
-             * live on the SD card; the menu entry is only a few hundred MB. */
-            int64_t free_bytes = -1;
-            char why[300] = "";
-            if (!home_where_ready(HOME_SD, &free_bytes, why, sizeof(why))) {
-                logline("SD 主页不可用：%s（改装到机身）", why);
-                t.where = HOME_NAND;
-            }
+    if (t.where == HOME_SD) {
+        int64_t free_bytes = -1;
+        char why[300] = "";
+        if (!home_where_ready(HOME_SD, &free_bytes, why, sizeof(why))) {
+            logline("SD 主页不可用：%s（改装到机身）", why);
+            t.where = HOME_NAND;
         }
+    }
 
-        if (!install_convert_library(path, brief, err, errn)) return false;
-
+    if (nup_is_name(path)) {
+        /* Build the HOME package (code, control data, placeholder romfs) out
+         * of the NUP first, then convert the game into the library and let
+         * HOME copy the real files from there. */
         snprintf(HEAD, sizeof(HEAD), "正在打包 %s", brief);
         NupHomeStyle style;
         memset(&style, 0, sizeof(style));
         char stub[SS_PATH_MAX + 100] = "";
         if (!nupkg_build(path, &style, stub, sizeof(stub), ui_progress, err, errn)) return false;
 
-        t.files = HOME_FILES_DUMP;
-        t.stub_package = true;
+        uint64_t app = 0;
+        bool fresh = false;
+        if (!install_convert_library(path, brief, &app, &fresh, err, errn)) {
+            if (stub[0]) vfs_delete(VFS_SD, stub);
+            return false;
+        }
+
+        char exefs[SS_PATH_MAX + 100], romfs[SS_PATH_MAX + 100];
+        const int gi = app ? game_by_title(app) : -1;
+        if (gi < 0 || !lib_game_files(&L, gi, exefs, sizeof(exefs), romfs, sizeof(romfs))) {
+            if (stub[0]) vfs_delete(VFS_SD, stub);
+            snprintf(err, errn, "游戏没有进入库中");
+            return false;
+        }
+
+        t.files = HOME_FILES_LIBRARY;
+        t.stub_package = t.where == HOME_SD;
+        t.exefs = exefs;
+        t.romfs = romfs;
         snprintf(HEAD, sizeof(HEAD), "正在安装到%s", where_cn(t.where));
         const bool ok = home_install(stub, NULL, KEYS, &t, NULL, 0, ui_progress, &out, err, errn);
         if (stub[0]) vfs_delete(VFS_SD, stub);
         if (!ok) return false;
+
         home_facts(&out, &t);
         settle_update_prompt(&out);
-        logline("已安装 %s → %s（文件留在库里）", out.name[0] ? out.name : "游戏", where_cn(out.where));
+        if (fresh && vfs_stat(VFS_SD, SS_CONFIG_NEW "/keep-nup-library", NULL, NULL) != 0) {
+            char lib_dir[200];
+            snprintf(lib_dir, sizeof(lib_dir), "%s/%016llx", GAMES_DIR, (unsigned long long)app);
+            if (vfs_rmtree(VFS_SD, lib_dir) == 0)
+                logline("已删除库中的临时副本（保留：SD:/config/seedswap/keep-nup-library）");
+        }
+        logline("已添加到主页 %s → %s", out.name[0] ? out.name : brief, where_cn(out.where));
         lib_load(&L);
+        ui_refresh_library();
         return true;
     }
 
-    ConvertPlan plan;
-    memset(&plan, 0, sizeof(plan));
-    char exefs[SS_PATH_MAX + 100], romfs[SS_PATH_MAX + 100];
-
-    /* An .nsp for the console storage goes in from the dump itself. */
-    if (act == ACT_INSTALL_NAND) {
-        t.files = HOME_FILES_DUMP;
-        logline("直装：备份直接装到机身，SD 上不留库副本");
-    } else {
-        if (!convert_plan(&L, path, NULL, KEYS, &plan, err, errn)) return false;
-
-        snprintf(HEAD, sizeof(HEAD), "正在转换 %s", plan.count > 0 ? plan.programs[0].name : brief);
-        for (int i = 0; i < plan.count; i++) {
-            if (convert_blocker(&L, &plan, i, false)) continue;
-            ConvertResult res;
-            memset(&res, 0, sizeof(res));
-            if (!convert_run(&L, &plan, i, false, KEYS, ui_progress, &res, err, errn)) return false;
-        }
-        lib_load(&L);
-
-        const int gi = game_by_title(plan.app_id);
-        if (gi < 0 || !lib_game_files(&L, gi, exefs, sizeof(exefs), romfs, sizeof(romfs))) {
-            snprintf(err, errn, "游戏没有进入库中");
-            return false;
-        }
-        t.files = HOME_FILES_LIBRARY;
-        t.exefs = exefs;
-        t.romfs = romfs;
+    /* An .nsp/.nsz/.xci/.xcz goes in from the dump itself, without a library
+     * copy; prod.keys is needed to read the package. */
+    if (!KEYS[0]) {
+        snprintf(err, errn, "缺少 prod.keys（SD:/switch/prod.keys）");
+        return false;
     }
-
+    t.files = HOME_FILES_DUMP;
     snprintf(HEAD, sizeof(HEAD), "正在安装到%s", where_cn(t.where));
     if (!home_install(path, NULL, KEYS, &t, NULL, 0, ui_progress, &out, err, errn)) return false;
     home_facts(&out, &t);
     settle_update_prompt(&out);
-    logline("已安装 %s → %s", out.name[0] ? out.name : "游戏", where_cn(out.where));
+    logline("已添加到主页 %s → %s", out.name[0] ? out.name : brief, where_cn(out.where));
     lib_load(&L);
     return true;
 }
-
 
 /* A file is arriving through the convert storage: convert it while it lands, so
  * the dump itself never has to fit on the card. */
@@ -751,44 +759,57 @@ static void run_stream_job(void) {
     PROG = -1;
     plat_keep_awake(true);
 
-    /* A file name is not a path: pack names run well past 64 characters, and a
-     * short buffer here silently shortened the name that the converter then
-     * tried to open ("…[4.1.0].nu cannot be opened" for a real .nup). */
     char name[512];
     snprintf(name, sizeof(name), "%s", seedmtp_stream_name());
     char path[768];
-    /* The stream is bound to the path the computer wrote to, so the converter
-     * has to look there: a package dropped on the install storage lives in that
-     * inbox, not in the convert one. */
-    snprintf(path, sizeof(path), "%s/%s", INBOX_CONVERT, name);
+    const char *bound = seedmtp_stream_path();
+    snprintf(path, sizeof(path), "%s", bound && bound[0] ? bound : INBOX_CONVERT "/");
 
+    const int action = seedmtp_stream_action();
     const bool spill = stream_is_spill(ss);
-    logline(spill ? "分包转：%s" : "边拷边转：%s", name);
-    snprintf(HEAD, sizeof(HEAD), spill ? "分包转 %s" : "边拷边转 %s", name);
+    if (action == 0) {
+        logline(spill ? "分包转：%s" : "边拷边转：%s", name);
+        snprintf(HEAD, sizeof(HEAD), spill ? "分包转 %s" : "边拷边转 %s", name);
+    } else {
+        logline("%s：%s", action == 2 ? "Add Home (Internal)" : "Add Home (SD)", name);
+        snprintf(HEAD, sizeof(HEAD), "正在添加到主页 %s", name);
+    }
     redraw();
 
     char err[400] = "";
     uint64_t app_id = 0;
     int64_t version_code = 0;
-    const bool ok = convert_dump(path, &app_id, &version_code, err, sizeof(err));
-    if (ok) {
-        logline(spill ? "完成：%s（分块已清掉）" : "完成：%s（源包没有占过卡的空间）", name);
-        logfile("完成：%s", name);
-        {char gd[200]; char ip[260];
-         if (convert_dst() == VFS_USB) snprintf(gd, sizeof(gd), "/games/%016llx", (unsigned long long)app_id);
-         else snprintf(gd, sizeof(gd), "%s/%016llx", GAMES_DIR, (unsigned long long)app_id);
-         snprintf(ip, sizeof(ip), "%s/game.ini", gd);
-         int64_t ini_sz = 0; bool ini_dir = false;
-         logfile("入库路径：%s（game.ini %s，%lld 字节）", gd, vfs_stat(convert_dst(), ip, &ini_dir, &ini_sz) == 0 ? "在" : "不在", (long long)ini_sz);
-}
-        /* 转完立刻重扫库列表，省得用户去按刷新（库内 Y 是删除）。 */
-        ui_refresh_library();
-    } else if (stream_failed(ss)) {
-        logline("失败 %s：%s", name, stream_error(ss));
-        logfile("失败 %s：%s", name, stream_error(ss));
+    bool ok;
+    if (action == 0) {
+        ok = convert_dump(path, &app_id, &version_code, err, sizeof(err));
+        if (ok) {
+            logline(spill ? "完成：%s（分块已清掉）" : "完成：%s（源包没有占过卡的空间）", name);
+            logfile("完成：%s", name);
+            {char gd[200]; char ip[260];
+             if (convert_dst() == VFS_USB) snprintf(gd, sizeof(gd), "/games/%016llx", (unsigned long long)app_id);
+             else snprintf(gd, sizeof(gd), "%s/%016llx", GAMES_DIR, (unsigned long long)app_id);
+             snprintf(ip, sizeof(ip), "%s/game.ini", gd);
+             int64_t ini_sz = 0; bool ini_dir = false;
+             logfile("入库路径：%s（game.ini %s，%lld 字节）", gd, vfs_stat(convert_dst(), ip, &ini_dir, &ini_sz) == 0 ? "在" : "不在", (long long)ini_sz);
+    }
+            /* 转完立刻重扫库列表，省得用户去按刷新（库内 Y 是删除）。 */
+            ui_refresh_library();
+        }
     } else {
-        logline("失败 %s：%s", name, err[0] ? err : stream_error(ss));
-        logfile("失败 %s：%s", name, err[0] ? err : stream_error(ss));
+        ok = install_dump(path, action == 2 ? ACT_INSTALL_NAND : ACT_INSTALL_SD, err, sizeof(err));
+        if (ok) {
+            logline("完成：%s（已添加到主页）", name);
+            logfile("完成 Add Home：%s", name);
+        }
+    }
+    if (!ok) {
+        if (stream_failed(ss)) {
+            logline("失败 %s：%s", name, stream_error(ss));
+            logfile("失败 %s：%s", name, stream_error(ss));
+        } else {
+            logline("失败 %s：%s", name, err[0] ? err : stream_error(ss));
+            logfile("失败 %s：%s", name, err[0] ? err : stream_error(ss));
+        }
     }
 
     seedmtp_stream_done();
@@ -800,7 +821,6 @@ static void run_stream_job(void) {
     WORKING = false;
     plat_keep_awake(false);
 }
-
 /* The U 盘 page hands over "usb:/name": the converter reads the package
  * straight off the drive through the VFS hook, so nothing is staged on the
  * card first and the drive only has to be mounted for the duration. */
@@ -2083,7 +2103,7 @@ void ui_mtp_draw(void) {
     const bool mtp_pc = seedmtp_connected() != 0;
     gfx_text(FONT_TITLE, x + 26, y + 20, C_TEXT, "MTP 传输");
     gfx_text_wrap(FONT_SMALL, x + 26, y + 62, w - 52, 2, C_DIM,
-                  mtp_on ? "电脑上打开 Switch 的 MTP 盘，把包拖进「转换至SD」；接收和转换都在这里显示。"
+                  mtp_on ? "电脑上打开 Switch 的 MTP 盘，把包拖进「转换至SD」转库，或拖进「Add Home」装到主页；进度在这里显示。"
                          : "MTP 现在是断开的。按 A 挂载后，电脑上才会出现 Switch 的 MTP 盘。");
     int yy = y + 108;
     char a[48], b2[48], buf[400];
