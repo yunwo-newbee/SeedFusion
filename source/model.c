@@ -45,6 +45,140 @@ static void slot_path(const Library *L, const char *id, char *out, size_t n) {
     snprintf(out, n, "%s/%s/%s", SAVES_DIR, id, L->play_user_hex);
 }
 
+/* A 64-bit game run in a host's place keeps its saves directly on the SD card
+ * through the stand-in module (NX2STANDIN-SAV1), so it never touches the
+ * host title's save or needs its save size enlarged. 32-bit games can't load
+ * the module and keep the old swap. */
+#define SD_SAVE_MARK "sdsave.seedswap"
+static bool game_sd_save(const Game *g) { return g && !g->builtin && !g->unknown && !g->is32; }
+
+static bool host_sd_mark(const Host *h, char *id, size_t n) {
+    char p[220];
+    if (id && n) id[0] = 0;
+    if (!h || !h->dir[0]) return false;
+    snprintf(p, sizeof(p), "%s/" SD_SAVE_MARK, h->dir);
+    char *t = read_text(VFS_SD, p, 64);
+    if (!t) return false;
+    size_t k = 0;
+    while (t[k] && t[k] != '\n' && t[k] != '\r' && k + 1 < n) {
+        if (id) id[k] = t[k];
+        k++;
+    }
+    if (id && n) id[k] = 0;
+    free(t);
+    return k > 0;
+}
+
+static void host_sd_mark_set(const Host *h, const char *id) {
+    char p[220], text[32];
+    if (!h || !h->dir[0]) return;
+    snprintf(p, sizeof(p), "%s/" SD_SAVE_MARK, h->dir);
+    if (!id || !id[0]) {
+        bool d = false;
+        if (vfs_stat(VFS_SD, p, &d, NULL) == 0) vfs_delete(VFS_SD, p);
+        return;
+    }
+    snprintf(text, sizeof(text), "%s\n", id);
+    char *old = read_text(VFS_SD, p, 32);
+    if (old) {
+        const bool same = !strcmp(old, text);
+        free(old);
+        if (same) return;
+    }
+    write_text(VFS_SD, p, text);
+}
+
+/* "needs_temp" is decided when a game is converted and saved in its game.ini.
+ * For a game whose ini predates that (or that lives only on a USB drive) keep
+ * the scanned answer beside the host, so its exefs isn't scanned again on every
+ * start. The ini on the drive is read as soon as the drive is mounted. */
+#define HOST_TEMP_CACHE "needs_temp.seedswap"
+static bool host_temp_flag(const Host *h, const char *id, bool *need) {
+    char p[220];
+    if (!h || !h->dir[0] || !id || strlen(id) != 16) return false;
+    snprintf(p, sizeof(p), "%s/" HOST_TEMP_CACHE, h->dir);
+    char *t = read_text(VFS_SD, p, 64);
+    if (!t) return false;
+    const bool ok = !strncmp(t, id, 16) && t[16] == '=' && (t[17] == '0' || t[17] == '1');
+    if (ok) *need = t[17] == '1';
+    free(t);
+    return ok;
+}
+
+static void host_temp_flag_set(const Host *h, const char *id, bool need) {
+    char p[220], text[32];
+    if (!h || !h->dir[0] || !id || strlen(id) != 16) return;
+    snprintf(text, sizeof(text), "%s=%d\n", id, need ? 1 : 0);
+    snprintf(p, sizeof(p), "%s/" HOST_TEMP_CACHE, h->dir);
+    char *old = read_text(VFS_SD, p, 64);
+    if (old) {
+        const bool same = !strcmp(old, text);
+        free(old);
+        if (same) return;
+    }
+    write_text(VFS_SD, p, text);
+}
+
+static void game_ini_temp_set(const char *id, bool need) {
+    char p[300];
+    snprintf(p, sizeof(p), "%s/%s/game.ini", GAMES_DIR, id);
+    char *ini = read_text(VFS_SD, p, GAME_INI_MAX);
+    if (!ini) return;
+    ini_text_set(&ini, "needs_temp", need ? "1" : "0");
+    if (!ini || !write_text(VFS_SD, p, ini))
+        app_log("ERROR %s: game.ini needs_temp could not be saved", id);
+    free(ini);
+}
+
+static bool active_uses_sd_save(const Library *L) {
+    int a = lib_active(L);
+    if (a < 0 || !game_sd_save(&L->games[a])) return false;
+    char mark[24] = "";
+    return host_sd_mark(lib_host(L), mark, sizeof(mark)) && !strcmp(mark, L->games[a].id);
+}
+
+static bool sd_slot_exists(const Library *L, const char *id) {
+    char p[256];
+    bool dir = false;
+    slot_path(L, id, p, sizeof(p));
+    return vfs_stat(VFS_SD, p, &dir, NULL) == 0 && dir;
+}
+
+/* First run of a game that used to keep its saves in the host title's save
+ * (the old swap): put the host's current save into the game's SD slot once,
+ * so the game finds its progress when it starts using the slot directly. */
+static void sd_migrate_host_save(Library *L, Host *h, const Game *g) {
+    char mark[24] = "", slot[256], tmp[280], old[280], parent[256];
+    if (!L || !h || !game_sd_save(g) || !L->play_user_set || uid_protected(&L->play_user)) return;
+    if (host_sd_mark(h, mark, sizeof(mark)) && !strcmp(mark, g->id)) return;
+    save_set_title(h->id);
+    if (save_mount(&L->play_user, false) != 0) return; /* no save of the host title: nothing to move over */
+    slot_path(L, g->id, slot, sizeof(slot));
+    snprintf(tmp, sizeof(tmp), "%s.mig", slot);
+    snprintf(old, sizeof(old), "%s.old", slot);
+    snprintf(parent, sizeof(parent), "%s/%s", SAVES_DIR, g->id);
+    TreeStats st = {0};
+    tree_stats(VFS_SAVE, "/", &st);
+    vfs_rmtree(VFS_SD, tmp);
+    int64_t done = 0;
+    bool ok = mkdirs(VFS_SD, parent) && copy_tree(VFS_SAVE, "/", VFS_SD, tmp, st.bytes, &done, NULL);
+    save_unmount();
+    if (ok) {
+        vfs_rmtree(VFS_SD, old);
+        bool had = vfs_rename(VFS_SD, slot, old) == 0;
+        ok = vfs_rename(VFS_SD, tmp, slot) == 0;
+        if (!ok && had) vfs_rename(VFS_SD, old, slot);
+        else if (had) vfs_rmtree(VFS_SD, old);
+        if (!ok) vfs_rmtree(VFS_SD, tmp);
+    }
+    if (ok)
+        app_log("saves on SD: moved host %s's save (%lld bytes) to %s once for %s", h->hex, (long long)st.bytes, slot,
+                g->id);
+    else
+        app_log("ERROR saves on SD: could not move host %s's save to %s for %s: %s", h->hex, slot, g->id,
+                vfs_last_error());
+}
+
 static void load_slot(Library *L, Game *g) {
     if (!L->play_user_set) return;
     char p[256];
@@ -181,6 +315,9 @@ static void host_follow(const Host *h) {
 
 static void host_dress(const Host *h, bool self) {
     char exefs[128], err[200];
+    char temp_dir[SS_PATH_MAX + 24], temp_path[SS_PATH_MAX + 32], saves_dir[SS_PATH_MAX + 24];
+    const char *temp = NULL, *saves = NULL;
+    bool sd_saves = false;
     uint8_t *host = NULL, *game = NULL, *made = NULL;
     size_t hn = 0, gn = 0;
     if (!klfs_set_replace(h->dir, true)) app_log("ERROR host %s: romfs.replace could not be made", h->hex);
@@ -190,10 +327,61 @@ static void host_dress(const Host *h, bool self) {
     bool have = loaded && npdm_for_game(host, hn, game, gn, own, &made);
     if (!klfs_set_npdm(h->dir, have ? made : NULL, have ? hn : 0))
         app_log("ERROR host %s: exefs/main.npdm could not be %s", h->hex, have ? "written" : "removed");
+    if (loaded && h->active_id[0] && strlen(h->active_id) == 16) {
+        bool need = false, known = false;
+        char ip[300], up[320], v[8];
+        snprintf(ip, sizeof(ip), "%s/%s/game.ini", GAMES_DIR, h->active_id);
+        char *ini = read_text(VFS_SD, ip, GAME_INI_MAX);
+        if (ini && ini_get(ini, "needs_temp", v, sizeof(v))) { known = true; need = v[0] == '1'; }
+        if (!known && host_temp_flag(h, h->active_id, &need)) known = true;
+        if (!known && usbmsc_ready()) {
+            snprintf(up, sizeof(up), "games/%s/game.ini", h->active_id);
+            char *uini = read_text(VFS_USB, up, GAME_INI_MAX);
+            if (uini && ini_get(uini, "needs_temp", v, sizeof(v))) { known = true; need = v[0] == '1'; }
+            free(uini);
+        }
+        /* While a game is active its code is in the host folder, so the
+         * game's own exefs.nsp (not the parked host one) is what we scan.
+         * The answer is written back once, so later starts don't scan. */
+        if (!known) {
+            need = exefs_mounts_temp_storage(exefs);
+            if (ini) game_ini_temp_set(h->active_id, need);
+            else host_temp_flag_set(h, h->active_id, need);
+        } else if (!ini) {
+            host_temp_flag_set(h, h->active_id, need);
+        }
+        free(ini);
+        if (need) {
+            snprintf(temp_dir, sizeof(temp_dir), "%s/%s", SAVES_DIR, h->active_id);
+            snprintf(temp_path, sizeof(temp_path), "%s/temp", temp_dir);
+            vfs_rmtree(VFS_SD, temp_path);
+            if (!mkdirs(VFS_SD, temp_path))
+                app_log("ERROR host %s: temporary storage folder %s could not be made: %s", h->hex, temp_path,
+                        vfs_last_error());
+            else temp = temp_dir;
+        }
+    }
+    bool wide = loaded && gn >= 0x10 && (game[0x0c] & 1);
+    if (loaded && h->active_id[0] && strlen(h->active_id) == 16) {
+        /* 64-bit games not running as themselves keep their saves on the SD
+         * card: the host title's save stays untouched and never needs room for
+         * the game's save. */
+        if (!own && wide) {
+            snprintf(saves_dir, sizeof(saves_dir), "%s/%s", SAVES_DIR, h->active_id);
+            if (mkdirs(VFS_SD, saves_dir)) {
+                saves = saves_dir;
+                sd_saves = true;
+            } else {
+                app_log("ERROR host %s: save folder %s could not be made: %s", h->hex, saves_dir, vfs_last_error());
+            }
+        }
+    }
     if (loaded)
-        stand_apply(h->dir, game, gn, have ? made : host, hn, exefs_module_slots(exefs), "host",
-                    lib_language(h->active_id));
+        sd_saves = stand_apply(h->dir, game, gn, have ? made : host, hn, exefs_module_slots(exefs), "host",
+                               lib_language(h->active_id), temp, saves,
+                               sd_saves ? strtoull(h->active_id, NULL, 16) : 0) && sd_saves;
     else stand_clear(h->dir, "host");
+    if (h->dir[0]) host_sd_mark_set(h, sd_saves ? h->active_id : NULL);
     free(host);
     free(game);
     free(made);
@@ -203,6 +391,7 @@ static void host_undress(const Host *h) {
     char err[200];
     klfs_set_replace(h->dir, false);
     stand_clear(h->dir, "host");
+    host_sd_mark_set(h, NULL);
     klfs_set_npdm(h->dir, NULL, 0);
     klfs_park_own(h->dir, false, err, sizeof(err));
 }
@@ -560,6 +749,8 @@ void lib_load(Library *L) {
                 g->has_compat_words = cw_ini_parse(words, g->compat_words);
                 g->save_need = ini_get_i64(ini, "save_size", 0);
                 g->journal_need = ini_get_i64(ini, "save_journal", 0);
+                char bits[8] = "";
+                g->is32 = ini_get(ini, "bits", bits, sizeof(bits)) && !strcmp(bits, "32");
                 free(ini);
             } else {
                 g->version_code = -1;
@@ -643,6 +834,7 @@ void lib_load(Library *L) {
         if (act) {
             act->host = hi;
             record_sizes(act, h->overlay_romfs, h->overlay_exefs);
+            if (!same_s2_app(act->title_id, h->run)) sd_migrate_host_save(L, h, act);
             host_dress(h, same_s2_app(act->title_id, h->run));
         } else {
             if (!program) program = folder_program(h->dir);
@@ -719,6 +911,13 @@ void lib_load(Library *L) {
     if (L->play_user_has_save && save_mount(&L->play_user, false) == 0) {
         L->current_save_ok = tree_stats(VFS_SAVE, "/", &L->current_save);
         save_unmount();
+    }
+    int sd_a = lib_active(L);
+    if (sd_a >= 0 && active_uses_sd_save(L) && sd_slot_exists(L, L->games[sd_a].id)) {
+        char sp[256];
+        slot_path(L, L->games[sd_a].id, sp, sizeof(sp));
+        L->play_user_has_save = true;
+        L->current_save_ok = tree_stats(VFS_SD, sp, &L->current_save);
     }
     load_backups(L);
 }
@@ -1317,6 +1516,7 @@ static const char *switch_blocker(const Library *L, int idx, bool moving) {
             return "On this card the game is stored in parts, which this kaiHEN can't read. It needs a newer kaiHEN "
                    "or an exFAT card.";
     }
+    bool to_sd = !g->builtin && !lib_self_hosted(L, g) && game_sd_save(g);
     bool saveless = !moving && !L->play_user_has_save && switch_own(L, idx);
     if (!L->play_user_set && !saveless) return "先选择游玩用户：存档页按 Y。";
     if (lib_active(L) >= 0 && L->games[lib_active(L)].unknown)
@@ -1324,7 +1524,7 @@ static const char *switch_blocker(const Library *L, int idx, bool moving) {
     if (!g->builtin && !g->parked && !moving) return "该游戏的文件在 SD 卡上缺失。";
     if (uid_protected(&L->play_user) && !saveless)
         return "无法使用该游玩用户，请在存档页（Y）另选一个。";
-    if (!L->play_user_has_save && !saveless) {
+    if (!to_sd && !L->play_user_has_save && !saveless) {
         snprintf(why, sizeof(why), "请先在游玩用户上启动一次 %s。", H->name);
         return why;
     }
@@ -1418,10 +1618,25 @@ static bool backup_save(Library *L, char *out_dir, size_t on, ProgressFn cb, cha
     plat_now(stamp, sizeof(stamp), true);
     int a = lib_active(L);
     snprintf(out_dir, on, "%s/%s-%s-%.8s", BACKUPS_DIR, stamp, a >= 0 ? L->games[a].id : "未知", L->play_user_hex);
+    int64_t done = 0;
+    if (a >= 0 && active_uses_sd_save(L)) {
+        char slot[256];
+        slot_path(L, L->games[a].id, slot, sizeof(slot));
+        bool d = false;
+        if (vfs_stat(VFS_SD, slot, &d, NULL) != 0 || !d) { fail(err, errn, "打开存档"); return false; }
+        TreeStats st = {0};
+        tree_stats(VFS_SD, slot, &st);
+        bool ok = mkdirs(VFS_SD, out_dir) && copy_tree(VFS_SD, slot, VFS_SD, out_dir, st.bytes, &done, cb);
+        TreeStats chk = {0};
+        if (ok) ok = tree_stats(VFS_SD, out_dir, &chk) && chk.files == st.files && chk.bytes == st.bytes;
+        if (!ok) { fail(err, errn, "备份存档"); return false; }
+        app_log("backup %s (from %s): %d files, %lld bytes", out_dir, slot, st.files, (long long)st.bytes);
+        return true;
+    }
     if (save_mount(&L->play_user, false) != 0) { fail(err, errn, "打开存档"); return false; }
     TreeStats st = {0};
     tree_stats(VFS_SAVE, "/", &st);
-    int64_t done = 0;
+    done = 0;
     bool ok = mkdirs(VFS_SD, out_dir) && copy_tree(VFS_SAVE, "/", VFS_SD, out_dir, st.bytes, &done, cb);
     save_unmount();
     TreeStats chk = {0};
@@ -1467,6 +1682,36 @@ static bool restore_save(Library *L, const Game *g, const char *src, ProgressFn 
     if (uid_protected(&L->play_user)) { snprintf(err, errn, "已拒绝：受保护的用户"); return false; }
     TreeStats want = {0};
     if (src && !tree_stats(VFS_SD, src, &want)) { fail(err, errn, "读取存档槽"); return false; }
+    if (game_sd_save(g)) {
+        char slot[256], parent[256], tmp[280], old[280];
+        slot_path(L, g->id, slot, sizeof(slot));
+        snprintf(parent, sizeof(parent), "%s/%s", SAVES_DIR, g->id);
+        snprintf(tmp, sizeof(tmp), "%s.tmp", slot);
+        snprintf(old, sizeof(old), "%s.old", slot);
+        if (!mkdirs(VFS_SD, parent)) { fail(err, errn, "建立存档目录"); return false; }
+        bool ok = true;
+        if (src) {
+            vfs_rmtree(VFS_SD, tmp);
+            int64_t done = 0;
+            ok = copy_tree(VFS_SD, src, VFS_SD, tmp, want.bytes, &done, cb);
+            TreeStats got = {0};
+            if (ok) ok = tree_stats(VFS_SD, tmp, &got) && got.files == want.files && got.bytes == want.bytes;
+            if (ok) {
+                vfs_rmtree(VFS_SD, old);
+                bool had = vfs_rename(VFS_SD, slot, old) == 0;
+                ok = vfs_rename(VFS_SD, tmp, slot) == 0;
+                if (!ok && had) vfs_rename(VFS_SD, old, slot);
+                else if (had) vfs_rmtree(VFS_SD, old);
+                if (!ok) vfs_rmtree(VFS_SD, tmp);
+            }
+        } else {
+            vfs_rmtree(VFS_SD, slot);
+            ok = mkdirs(VFS_SD, slot);
+        }
+        if (!ok) { fail(err, errn, "写入 SD 存档"); return false; }
+        app_log("saves on SD: restored %s into %s", src ? src : "(empty)", slot);
+        return true;
+    }
     int64_t journal = 0;
     if (!ensure_save_room(L, g, src, &journal, err, errn)) return false;
     if (save_mount(&L->play_user, true) != 0) { fail(err, errn, "以写入方式打开存档"); return false; }
@@ -1620,11 +1865,16 @@ static void usbplay_prev(const char *dir, char *out, size_t n) {
  * keys into any ini that sends a title to usb:/ without them. Only inis of ours
  * are touched: the "image = usb:/games/" line is what marks them. */
 int usbplay_repair_inis(void) {
+    char done[200];
+    bool d = false;
+    snprintf(done, sizeof(done), "%s/usbplay-repair-v2.done", SS_CONFIG);
+    if (vfs_stat(VFS_SD, done, &d, NULL) == 0) return 0;
     VfsEntry *ents = NULL;
     int n = 0;
     if (vfs_list(VFS_SD, KLFS_CONTENTS, &ents, &n) != 0 || !ents) return 0;
     static const char IMG[] = "image = usb:/games/";
     int fixed = 0, seen = 0;
+    bool failed = false;
     for (int i = 0; i < n; i++) {
         if (!ents[i].is_dir) continue;
         char p[220];
@@ -1662,13 +1912,14 @@ int usbplay_repair_inis(void) {
                     fixed++;
                     app_log("usb play: %s rewritten for %s, reads of 4 x 64 KiB", p, id);
                     seedmtp_note("旧 nx2.ini 修好：%s → usb:/games/%s（4 x 64 KiB）", ents[i].name, id);
-                }
+                } else failed = true;
             }
         }
         free(t);
     }
     free(ents);
     if (!fixed) app_log("usb play: %d nx2.ini checked, none needed the fast reads", seen);
+    if (!failed) write_text(VFS_SD, done, "1\n");
     return fixed;
 }
 
@@ -1760,8 +2011,13 @@ bool lib_switch_usb(Library *L, const char *id, ProgressFn cb, char *err, size_t
         return false;
     }
     /* Keep whatever the host was running safe before its folder is reused. */
-    char backup[256] = "";
-    if (ai >= 0) {
+    char backup[256] = "", mk[24] = "";
+    bool from_sd = from && !from->builtin && game_sd_save(from) &&
+                   host_sd_mark(H, mk, sizeof(mk)) && !strcmp(mk, from->id);
+    if (ai >= 0 && from_sd) {
+        app_log("usb play: %s keeps its saves on the SD card in %s/%s (host save untouched)", from->id, SAVES_DIR,
+                from->id);
+    } else if (ai >= 0) {
         if (L->play_user_has_save && !backup_save(L, backup, sizeof(backup), cb, err, errn)) return false;
         if (backup[0]) {
             char slot[260], tmp[300];
@@ -1889,8 +2145,20 @@ bool lib_switch(Library *L, int idx, ProgressFn cb, char *err, size_t errn) {
     }
     if (!to->builtin && !klfs_park_own(H->dir, true, err, errn)) return false;
 
-    char backup[256] = "", slot_from[256], slot_to[256], tmp[300];
-    if (self && !L->play_user_has_save) {
+    char backup[256] = "", slot_from[256], slot_to[256], tmp[300], mk0[24] = "";
+    bool to_sd = game_sd_save(to) && !self;
+    bool from_sd = from && !self && !from->builtin && game_sd_save(from) &&
+                   host_sd_mark(H, mk0, sizeof(mk0)) && !strcmp(mk0, from->id);
+    bool usb_sd = usb_prev[0] && host_sd_mark(H, mk0, sizeof(mk0)) && !strcmp(mk0, usb_prev);
+    if (from_sd) {
+        if (sd_slot_exists(L, from->id)) {
+            if (!backup_save(L, backup, sizeof(backup), cb, err, errn)) return false;
+            L->switch_backed_up = true;
+        }
+        app_log("saves on SD: %s stays in %s (host save untouched)", from->id, SAVES_DIR);
+    } else if (usb_sd) {
+        app_log("saves on SD: %s stays in %s (host save untouched)", usb_prev, SAVES_DIR);
+    } else if (self && !L->play_user_has_save) {
         app_log("%s has no save for the play user yet: nothing to back up", H->hex);
     } else {
         if (!backup_save(L, backup, sizeof(backup), cb, err, errn)) return false;
@@ -1898,7 +2166,7 @@ bool lib_switch(Library *L, int idx, ProgressFn cb, char *err, size_t errn) {
     }
     if (self) {
         app_log("switch within %s's own host: its save stays", H->hex);
-    } else if (from || usb_prev[0]) {
+    } else if ((from || usb_prev[0]) && !from_sd && !usb_sd) {
         const char *sid = from ? save_id(L, from, H) : usb_prev;
         slot_path(L, sid, slot_from, sizeof(slot_from));
         snprintf(tmp, sizeof(tmp), "%s.new", slot_from);
@@ -1913,9 +2181,14 @@ bool lib_switch(Library *L, int idx, ProgressFn cb, char *err, size_t errn) {
     slot_path(L, save_id(L, to, H), slot_to, sizeof(slot_to));
     bool dir = false;
     bool has_slot = vfs_stat(VFS_SD, slot_to, &dir, NULL) == 0 && dir;
-    if (!self && !restore_save(L, to, has_slot ? slot_to : NULL, cb, err, errn)) {
+    if (to_sd) {
+        char sdir[SS_PATH_MAX + 24];
+        snprintf(sdir, sizeof(sdir), "%s/%s", SAVES_DIR, to->id);
+        if (!mkdirs(VFS_SD, sdir) || !mkdirs(VFS_SD, slot_to)) { fail(err, errn, "建立 SD 存档目录"); return false; }
+        app_log("saves on SD: %s uses %s (host save untouched, no enlarge needed)", to->id, slot_to);
+    } else if (!self && !restore_save(L, to, has_slot ? slot_to : NULL, cb, err, errn)) {
         char e2[160];
-        restore_save(L, from, backup, cb, e2, sizeof(e2));
+        if (backup[0]) restore_save(L, from, backup, cb, e2, sizeof(e2));
         return false;
     }
 
@@ -2270,7 +2543,7 @@ bool lib_apply_language(Library *L, const char *id) {
     if (!L || !id || strlen(id) != 16) return false;
     Host *H = &L->hs.list[L->host];
     if (!H->klfs || strcmp(H->active_id, id)) return true; /* not dressed yet */
-    host_dress(H, false);
+    host_dress(H, same_s2_app(strtoull(id, NULL, 16), H->run));
     return true;
 }
 

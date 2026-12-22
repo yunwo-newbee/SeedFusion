@@ -18,6 +18,7 @@ typedef struct {
     uint64_t title_id;
     int64_t romfs_size, exefs_size;
     bool active, parked, builtin, unknown;
+    bool is32;
     int host;
     Image icon_small, icon_big;
     bool slot;

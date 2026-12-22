@@ -1,5 +1,33 @@
 ﻿# 更新日志 / Changelog
 
+## v1.0.10 (2026-12-22) — 启动提速：跳过重复写入与重复扫描
+
+- `standin` 注入：宿主 `exefs/subsdkN` 内容与标记已一致时直接跳过删除/重写和 flush，仅首次或内容变化时写入；`.stand-in` 标记与宿主 `sdsave.seedswap` 标记内容相同也不再重写，恢复接近 v1.0.6 的启动速度。
+- 旧 nx2.ini 的 `usb_urb/usb_urbs` 修复扫描只执行一次，完成后在 `config/seedswap` 写入完成标记，后续启动不再遍历所有宿主目录。
+- `needs_temp` 判定结果只扫描一次并回填：SD 库游戏写回 `game.ini`，仅存于 U 盘的游戏从 U 盘 `game.ini` 读取并在宿主目录缓存结果；运行后插入 U 盘切换时也能直接读到，不会每次启动重新扫描 `exefs.nsp`。转换/安装阶段生成的 `game.ini` 已包含 `needs_temp`。
+- U 盘页原有热插拔重扫保留：未挂载时进入 U 盘页会自动重扫，也可按 Y 强制重新扫描。
+
+## v1.0.9 (2026-12-22) — 借壳模式缓存存储改为 SD 卡提供，消除「空间已满 4.0MB」提示
+
+- 64 位借壳游戏启用 SD 存档时，内置 stand-in 会在请求发给系统前直接应答 `CreateCacheStorage`（applet 命令 27）和 `GetCacheStorageSize`（fsp-srv 命令 34），不再让系统弹出「空间已满，需要 4.0MB 剩余空间」对话框。
+- `OpenSaveDataFileSystem`（51/53）支持缓存存储类型（kind 5）：缓存目录放在 `<saves>/cache/<index>`，例如 `switch/seedswap/saves/01007e301aa90000/cache/0000`；32 位游戏与未启用 SD 存档的模式不受影响。
+- 宿主 SDK 修复同时将 `nn::fs::CreateCacheStorage` 在借壳模式下直接返回成功，避免游戏再次向系统申请缓存空间；`MountCacheStorage` 仍使用原有 RAM disk 或 SD 缓存目录方案。
+
+## v1.0.8 (2026-12-22) — 64 位借壳游戏改用 SD 卡直接存档（不再交换/扩容宿主存档）
+
+- 64 位非 Switch 2 自制游戏（如《雷顿教授与蒸汽新世界》）在借壳模式下改由内置 stand-in 的 `NX2STANDIN-SAV1` 直接把账号/设备存档读写到 SD 卡 `switch/seedswap/saves/<title id>/<user id>`，不再占用宿主游戏的存档配额，也不再调用 `fsExtendSaveDataFileSystem` 扩容宿主存档，因此不会出现「空间已满，需要 4.0MB 剩余空间」或扩容后无法缩小的问题。
+- 升级后首次打开当前激活的 64 位游戏时，会把宿主真实存档中的旧进度一次性迁移到对应 SD 存档槽；之后切换游戏不再用宿主旧存档覆盖 SD 槽，也不再要求宿主存档存在或足够大。
+- 存档备份/恢复、退出切换、U 盘运行均适配 SD 存档槽位；32 位游戏、Switch 2 原版/自制游戏及内置宿主仍沿用原有宿主存档交换逻辑。
+- stand-in 的 `<user id>` 目录命名顺序修正为与 SeedFusion 存档槽一致（按用户 ID 字节顺序）。内置 `standin.nso` 与 `standin-lang.nso` 已重新编译。
+
+## v1.0.7 (2026-12-22) — 借壳模式通用临时存储支持（修复 2002-6070）
+
+- 修复《雷顿教授与蒸汽新世界》等 NS1 游戏在借壳模式启动即报 `2002-6070`（`0x2f6c02`）的问题：不再按 title ID 逐个打补丁，而是由内置 stand-in 模块拦截 `fsp-srv` 的临时存储打开请求（`OpenSaveDataFileSystem` 51/53，space 3 / type 4），重定向到 SD 卡 `saves/<title id>/temp`。
+- 同时拦截 `appletOE` 的 `IApplicationFunctions` 命令 27（`CreateCacheStorage`）：宿主 `control.nacp` 常常没有分配缓存存储，真实系统会返回 `0x2f6c02` 导致游戏 SDK 在 `EOS_Initialize` 阶段退出；stand-in 在该命令返回 `0x2f6c02` 时改写为成功（游戏实际使用的 `MountCacheStorage` 已由 RAM disk 补丁接管）。
+- 转换时识别游戏是否为临时存储需求并写入 `game.ini` 的 `needs_temp`；库中旧转换的游戏没有该字段时，启动时读取游戏自身的 `exefs.nsp` 自动判定。
+- 借壳注入 stand-in 时写入临时存储目录标记，每次启动/切换前清空该游戏的 `temp` 目录；已选定的游戏语言仍可与临时存储同时生效。
+- 32 位游戏与 HOME 安装保持原有行为；Home 模式本身已有独立的临时存储空间。
+
 ## v1.0.6 (2026-12-22) — 修复 .nup 自带 DLC 漏装（Switch 端 + PC 转换器 v1.5）
 
 - 修复 SeedMTP 流式转换 `.nup`（“分包转”/Add Home）时，内置 DLC 因早期分块已被删除而重新识别 `.nup` 失败、被当作非 NSP 跳过的问题。Super Mario Party Jamboree 这类自带 DLC 的 `.nup` 现在会完整转出约 13.2G（本体 5.79G + DLC 7.38G），不再只剩 5.79G。

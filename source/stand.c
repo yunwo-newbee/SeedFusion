@@ -16,6 +16,10 @@ static const char MAGIC[16] = "NX2STANDIN-SAC1";
  * every other game keeps the plain module, which is the build that has been on
  * hardware the longest. */
 static const char MAGIC_LANG[16] = "NX2STANDIN-LNG1";
+/* Temporary-storage folder written into the module's standinTemp slot. */
+static const char MAGIC_TEMP[16] = "NX2STANDIN-TMP1";
+/* Save folder written into the module's standinSaves slot. */
+static const char MAGIC_SAVES[16] = "NX2STANDIN-SAV1";
 #define STAND_NAMES 192
 
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -76,8 +80,11 @@ int stand_missing(const uint8_t *game, size_t gn, const uint8_t *run, size_t rn,
     return count;
 }
 
-static uint8_t *module_for(const uint8_t *run, size_t rn, const char *lang, size_t *out_n) {
+static uint8_t *module_for(const uint8_t *run, size_t rn, const char *lang, const char *temp_dir, const char *saves_dir,
+                           uint64_t saves_title, size_t *out_n) {
     const bool want_lang = lang && lang[0];
+    const bool want_temp = temp_dir && temp_dir[0];
+    const bool want_saves = saves_dir && saves_dir[0];
     const uint8_t *blob = want_lang ? seedswap_standin_lang_nso : seedswap_standin_nso;
     size_t n = (size_t)((want_lang ? seedswap_standin_lang_nso_end : seedswap_standin_nso_end) - blob);
     uint8_t *m = malloc(n);
@@ -113,6 +120,35 @@ static uint8_t *module_for(const uint8_t *run, size_t rn, const char *lang, size
         memset(slot, 0, 8);
         size_t k = 0;
         while (k < 7 && lang[k]) slot[k] = (uint8_t)lang[k], k++;
+    }
+    if (want_temp) {
+        /* magic[16] / dir[0x200] / title u64: the SD folder whose "temp"
+         * subfolder serves temporary storage. The module adds "/temp". */
+        uint8_t *slot = NULL;
+        for (size_t k = 0x100; k + 16 + 0x200 + 8 <= n && !slot; k++)
+            if (!memcmp(m + k, MAGIC_TEMP, 16)) slot = m + k + 16;
+        if (!slot) {
+            free(m);
+            return NULL;
+        }
+        memset(slot, 0, 0x200 + 8);
+        size_t k = 0;
+        while (k < 0x1ff && temp_dir[k]) slot[k] = (uint8_t)temp_dir[k], k++;
+    }
+    if (want_saves) {
+        /* magic[16] / dir[0x200] / title u64: the SD folder whose "<user id>"
+         * subfolders serve the game's account saves directly. */
+        uint8_t *slot = NULL;
+        for (size_t k = 0x100; k + 16 + 0x200 + 8 <= n && !slot; k++)
+            if (!memcmp(m + k, MAGIC_SAVES, 16)) slot = m + k + 16;
+        if (!slot) {
+            free(m);
+            return NULL;
+        }
+        memset(slot, 0, 0x200 + 8);
+        size_t k = 0;
+        while (k < 0x1ff && saves_dir[k]) slot[k] = (uint8_t)saves_dir[k], k++;
+        for (int b = 0; b < 8; b++) slot[0x200 + b] = (uint8_t)(saves_title >> (8 * b));
     }
     *out_n = n;
     return m;
@@ -178,7 +214,26 @@ static bool mark_write(const char *dir, const char *module, const char *owners) 
         l = eol ? eol + 1 : l + len;
     }
     snprintf(p, sizeof(p), "%s/" STAND_MARK, dir);
-    return k < sizeof(text) && write_text(VFS_SD, p, text);
+    if (k >= sizeof(text)) return false;
+    char *old = read_text(VFS_SD, p, 400);
+    if (old) {
+        const bool same = !strcmp(old, text);
+        free(old);
+        if (same) return true;
+    }
+    return write_text(VFS_SD, p, text);
+}
+
+/// 1 when the file at p already holds exactly these bytes.
+static bool same_bytes(const char *p, const uint8_t *want, size_t n) {
+    PVfsFile *f = pvfs_open(VFS_SD, p, false);
+    if (!f) return false;
+    uint8_t *buf = malloc(n ? n : 1);
+    size_t got = 0;
+    const bool ok = buf && pvfs_read(f, 0, buf, n, &got) == 0 && got == n && !memcmp(buf, want, n);
+    free(buf);
+    pvfs_close(f);
+    return ok;
 }
 
 static void drop_all(const char *dir, const char *module) {
@@ -204,7 +259,7 @@ void stand_clear(const char *dir, const char *owner) {
 }
 
 bool stand_apply(const char *dir, const uint8_t *game, size_t gn, const uint8_t *run, size_t rn, unsigned used_slots,
-                 const char *owner, const char *lang) {
+                 const char *owner, const char *lang, const char *temp_dir, const char *saves_dir, uint64_t saves_title) {
     char names[400];
     /* META flag bit 0 is set on a 64-bit (AArch64) program. The stand-in module
      * is a 64-bit NSO: a 32-bit game's process can't load it, so nothing is put
@@ -215,12 +270,19 @@ bool stand_apply(const char *dir, const uint8_t *game, size_t gn, const uint8_t 
      * open every service it asks for: answering "this language" is a thing only
      * a module inside the process can do. */
     const bool want_lang = wide && lang && lang[0];
+    const bool want_temp = wide && temp_dir && temp_dir[0];
+    const bool want_saves = wide && saves_dir && saves_dir[0];
     if (!wide && lang && lang[0])
         app_log("stand-in: %s: 32-bit game, the 64-bit stand-in (and its language slot) is left out", dir);
+    if (!wide && temp_dir && temp_dir[0])
+        app_log("stand-in: %s: 32-bit game, temporary storage cannot be served by the 64-bit stand-in", dir);
+    if (!wide && saves_dir && saves_dir[0])
+        app_log("stand-in: %s: 32-bit game, saves stay swapped with the title's (the 64-bit stand-in can't run)", dir);
     int slot = 9;
     while (slot >= 0 && used_slots >> slot & 1) slot--;
-    if ((!missing && !want_lang) || slot < 0) {
-        if (missing && slot < 0) app_log("stand-in: %s: the game uses every module slot, so none is left for it", dir);
+    if ((!missing && !want_lang && !want_saves && !want_temp) || slot < 0) {
+        if ((missing || want_saves || want_temp) && slot < 0)
+            app_log("stand-in: %s: the game uses every module slot, so none is left for it", dir);
         stand_clear(dir, owner);
         return false;
     }
@@ -233,14 +295,19 @@ bool stand_apply(const char *dir, const uint8_t *game, size_t gn, const uint8_t 
     }
     if (!had) owners[0] = 0;
     size_t n = 0;
-    uint8_t *m = module_for(run, rn, want_lang ? lang : NULL, &n);
+    uint8_t *m = module_for(run, rn, want_lang ? lang : NULL, want_temp ? temp_dir : NULL,
+                            want_saves ? saves_dir : NULL, want_saves ? saves_title : 0, &n);
     snprintf(folder, sizeof(folder), "%s/exefs", dir);
     snprintf(p, sizeof(p), "%s/%s", folder, want);
     bool d = false, ok = m && mkdirs(VFS_SD, folder);
-    if (ok && pvfs_stat(VFS_SD, p, &d, NULL) == 0) pvfs_delete(VFS_SD, p);
-    PVfsFile *f = ok && pvfs_create(VFS_SD, p, (int64_t)n) == 0 ? pvfs_open(VFS_SD, p, true) : NULL;
-    ok = f && pvfs_write(f, 0, m, n) == 0 && pvfs_flush(f) == 0;
-    if (f) pvfs_close(f);
+    bool same = false;
+    if (ok && pvfs_stat(VFS_SD, p, &d, NULL) == 0) same = !d && same_bytes(p, m, n);
+    if (ok && !same) {
+        if (pvfs_stat(VFS_SD, p, &d, NULL) == 0) pvfs_delete(VFS_SD, p);
+        PVfsFile *f = pvfs_create(VFS_SD, p, (int64_t)n) == 0 ? pvfs_open(VFS_SD, p, true) : NULL;
+        ok = f && pvfs_write(f, 0, m, n) == 0 && pvfs_flush(f) == 0;
+        if (f) pvfs_close(f);
+    }
     free(m);
     if (!owner_in(owners, owner) && strlen(owners) + strlen(owner) + 2 < sizeof(owners))
         snprintf(owners + strlen(owners), sizeof(owners) - strlen(owners), "%s\n", owner);
@@ -249,10 +316,18 @@ bool stand_apply(const char *dir, const uint8_t *game, size_t gn, const uint8_t 
         drop_all(dir, want);
         return false;
     }
-    if (want_lang)
-        app_log("stand-in: %s/exefs/%s tells the game its language is %s (%d service%s answered)", dir, want, lang,
-                missing, missing == 1 ? "" : "s");
-    else
+    if (want_lang || want_temp || want_saves) {
+        char what[460] = "";
+        if (want_saves)
+            snprintf(what + strlen(what), sizeof(what) - strlen(what), "saves on SD in %s", saves_dir);
+        if (want_lang)
+            snprintf(what + strlen(what), sizeof(what) - strlen(what), "%slanguage %s", what[0] ? ", " : "", lang);
+        if (want_temp)
+            snprintf(what + strlen(what), sizeof(what) - strlen(what), "%stemporary storage in %s/temp",
+                     what[0] ? ", " : "", temp_dir);
+        app_log("stand-in: %s/exefs/%s serves %s (%d service%s answered)", dir, want, what, missing,
+                missing == 1 ? "" : "s");
+    } else
         app_log("stand-in: %s/exefs/%s opens %d service%s the game may not open through kaiHEN: %s", dir, want, missing,
                 missing == 1 ? "" : "s", names);
     return true;

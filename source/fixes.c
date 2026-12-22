@@ -1901,6 +1901,7 @@ bool fixes_language(FixModule *mods, int count, uint64_t program_id, uint32_t la
 #define HF_PATCHES 32
 #define HF_CACHE1 "_ZN2nn2fs17MountCacheStorageEPKc"
 #define HF_CACHE2 "_ZN2nn2fs17MountCacheStorageEPKci"
+#define HF_CACHE_CREATE "_ZN2nn2fs18CreateCacheStorageEill"
 #define HF_RAMDISK "_ZN2nn2fs12MountRamDiskEPKcPvm"
 #define HF_ALLOC "_ZN2nn2os19AllocateMemoryBlockEPmm"
 #define HF_LOGO "_ZN2nn2oe17FinishStartupLogoEv"
@@ -2014,10 +2015,21 @@ static void hf_record(FixRecord *r, const char *id, const char *title, const Nso
 
 static bool hf_ramdisk(const Mod *m, HfCave *c, FixRecord *r, const char *const *names, const char *const *whats,
                        int count, const char *storage) {
-    uint64_t f[2] = {0, 0}, fs, ram, rs, alloc, as;
+    uint64_t f[2] = {0, 0}, fs, ram, rs, alloc, as, cc = 0, ccs = 0;
     bool have[2] = {false, false}, any = false;
     for (int k = 0; k < count && k < 2; k++) any |= have[k] = names[k] && hf_sym(m, names[k], &f[k], &fs);
-    if (!any) return not_placed(r, storage);
+    const bool have_create = hf_sym(m, HF_CACHE_CREATE, &cc, &ccs);
+    if (!any) {
+        if (!have_create) return not_placed(r, storage);
+        uint32_t ret, at = hf_entry(m->nso, cc, &ret), stub_at = hf_at(c);
+        hf_put(c, 0x52800000u);  // mov w0, #0 (made; the stand-in serves it from the card)
+        hf_put(c, ret);
+        hf_patch(c, m->nso, at, branch64(at, stub_at, false));
+        change(r, "sdk", at, rd32(m->nso->image + at), branch64(at, stub_at, false),
+               "nn::fs::CreateCacheStorage -> 0 in a host");
+        snprintf(r->note, sizeof(r->note), "CreateCacheStorage answered as made; the stand-in serves the cache on the card");
+        return true;
+    }
     if (!hf_sym(m, HF_RAMDISK, &ram, &rs) || !hf_sym(m, HF_ALLOC, &alloc, &as))
         return not_placed(r, "the sdk has no nn::fs::MountRamDisk or nn::os::AllocateMemoryBlock");
     uint64_t mal = 0, ms;
@@ -2065,8 +2077,16 @@ static bool hf_ramdisk(const Mod *m, HfCave *c, FixRecord *r, const char *const 
         hf_patch(c, m->nso, at, branch64(at, stub_at, false));
         change(r, "sdk", at, first, branch64(at, stub_at, false), whats[k]);
     }
-    snprintf(r->note, sizeof(r->note), "16 MiB, 4 MiB from malloc%s when that fails; %s", mal ? "" : " (not found)",
-             always ? "also on HOME" : "only in a host");
+    if (have_create) {
+        uint32_t ret, at = hf_entry(m->nso, cc, &ret), stub_at = hf_at(c);
+        hf_put(c, 0x52800000u);  // mov w0, #0
+        hf_put(c, ret);
+        hf_patch(c, m->nso, at, branch64(at, stub_at, false));
+        change(r, "sdk", at, rd32(m->nso->image + at), branch64(at, stub_at, false),
+               "nn::fs::CreateCacheStorage -> 0 in a host");
+    }
+    snprintf(r->note, sizeof(r->note), "16 MiB, 4 MiB from malloc%s when that fails; create answered as made%s", mal ? "" : " (not found)",
+             always ? "also on HOME" : " only in a host");
     return true;
 }
 
@@ -2203,7 +2223,7 @@ int fixes_host_sdk(uint64_t program_id, FixModule *mods, int count, unsigned ski
         if (!strcmp(mods[i].name, "main")) main = mods[i].nso;
     if (!main) return 0;
     unsigned want = 0;
-    if (fixes_imports(main, HF_CACHE1)) want |= FIX_HOST_CACHE1;
+    if (fixes_imports(main, HF_CACHE1) || fixes_imports(main, HF_CACHE_CREATE)) want |= FIX_HOST_CACHE1;
     if (fixes_imports(main, HF_CACHE2)) want |= FIX_HOST_CACHE2;
     if (fixes_imports(main, HF_NGC_INIT1) || fixes_imports(main, HF_NGC_INIT2)) want |= FIX_HOST_NGC;
     const char *hooks[2];

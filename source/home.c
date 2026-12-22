@@ -2928,7 +2928,7 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
             char lid[24];
             snprintf(lid, sizeof(lid), "%016llx", (unsigned long long)app);
             stand_apply(sdir, j->stand_game, j->stand_game_n, j->fitted_npdm, j->fitted_npdm_n, j->stand_slots,
-                        "home", lib_language(lid));
+                        "home", lib_language(lid), NULL, NULL, 0);
         }
     }
     uint8_t keys[MAX_METAS][16];

@@ -11,6 +11,7 @@
 #include "compat_game.h"
 #include "crypto.h"
 #include "dumpcheck.h"
+#include "fixes.h"
 #include "home.h"
 #include "model.h"
 #include "stage.h"
@@ -647,6 +648,24 @@ unsigned exefs_module_slots(const char *path) {
     }
     vfs_close(f);
     return used;
+}
+
+bool exefs_mounts_temp_storage(const char *path) {
+    VfsFile *f = vfs_open(VFS_SD, path, false);
+    if (!f) return false;
+    Pfs x;
+    int mi = pfs_open(f, &x) ? pfs_find(&x, "main") : -1;
+    uint8_t *main_file = mi >= 0 ? pfs_read(f, &x.e[mi], 256u << 20) : NULL;
+    const size_t main_size = mi >= 0 ? (size_t)x.e[mi].size : 0;
+    vfs_close(f);
+    if (!main_file) return false;
+    NsoImage nso;
+    char why[160];
+    bool ok = nso_load(main_file, main_size, &nso, why, sizeof(why)) == 0;
+    const bool temp = ok && fixes_mounts_temp_storage(&nso);
+    if (ok) nso_free(&nso);
+    free(main_file);
+    return temp;
 }
 
 bool hosts_patch_check(const char *exefs_path, const char *game_dir, uint64_t host, int *changes, ProgressFn cb,

@@ -558,6 +558,7 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
     char *old_ini = NULL, *old_dlc = NULL;
     FixRecord fixes[12];
     int nfix = 0;
+    bool needs_temp = false;
     if (pi < 0) {
         snprintf(err, errn, "The program is no longer in the dump.");
         goto done;
@@ -801,10 +802,12 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
             }
         }
     }
-    if (fixes_mounts_temp_storage(main_nso)) {
-        app_log("convert %s: it mounts temporary storage (nn::fs::MountTemporaryStorage)", id);
-        append(res->warnings, sizeof(res->warnings), " ", "The game uses temporary storage, which a host doesn't have, "
-               "so in a host it closes at start. On HOME it has its own.");
+    needs_temp = fixes_mounts_temp_storage(main_nso);
+    if (needs_temp) {
+        app_log("convert %s: it mounts temporary storage (nn::fs::MountTemporaryStorage); in a host it will be served "
+                "from SD by the stand-in module", id);
+        append(res->warnings, sizeof(res->warnings), " ", "The game uses temporary storage; in a host the stand-in "
+               "module serves it from the game's temp folder on the SD card. On HOME it has its own.");
     }
 
     if (to_usb) {
@@ -973,6 +976,7 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
     ini_add(f, &nf, "compat_words", words_ini);
     ini_add(f, &nf, "compat_record", words_record);
     ini_add(f, &nf, "status", status);
+    ini_add(f, &nf, "needs_temp", needs_temp ? "1" : "0");
     ini_add(f, &nf, "notes", notes);
     ini_add(f, &nf, "romfs_sha256", sha_r);
     ini_add(f, &nf, "exefs_sha256", sha_e);
