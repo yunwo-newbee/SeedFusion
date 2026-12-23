@@ -2,7 +2,8 @@
 # -*- coding: utf-8 -*-
 """SeedSwap 转换器 · PC 端
 
-把一个 .nup 包（或已解包的明文 dump 目录）直接转成 SeedSwap-MTP 能跑的游戏目录：
+把一个 .nup 包、加密的 NS1 游戏包（.nsp / .nsz / .xci / .xcz）或已解包的明文 dump 目录
+直接转成 SeedSwap-MTP 能跑的游戏目录：
 
     games/<title id>/
         exefs.nsp      代码镜像（宿主 NPDM + 游戏 META 字段）
@@ -16,7 +17,8 @@
     U 盘：<盘根>/games/<id>
 
 不解密、不需要 prod.keys：.nup 里的文件是明文或 zstd/lz4b 压缩，本工具直接读。
-加密的 NSP/XCI 请先用 hactool / nut 解成明文 dump 再来。
+.nsp / .nsz / .xci / .xcz 通常是加密的，需要主机的 prod.keys：把 prod.keys 放在本程序
+同一目录即可，转换时会自动读取；密钥文件不会被打进压缩包或上传。
 
 代码规格见《SeedSwap-游戏目录格式规范.md》。
 
@@ -85,7 +87,7 @@ AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 AAAAAAAAAAA=
 """)
 
-VERSION = "1.5"
+VERSION = "1.6"
 
 
 def align(n: int, a: int) -> int:
@@ -1022,7 +1024,183 @@ def run_dlc_tool(gdir: Path, nup_path: Path, addon_total: int, base_done: int, t
     return tail_bytes
 
 
+# ------------------------------------------------------------------ NS1 加密包（NSP/NSZ/XCI/XCZ）
+
+
+NSP_PACK_EXTS = (".nsp", ".nsz", ".xci", ".xcz")
+
+
+def converter_dir() -> Path:
+    return Path(__file__).resolve().parent
+
+
+def default_keys_path() -> Path:
+    return converter_dir() / "prod.keys"
+
+
+def _is_cancelled(cancel) -> bool:
+    if not cancel:
+        return False
+    try:
+        return bool(cancel()) if callable(cancel) else bool(cancel.is_set())
+    except Exception:
+        return False
+
+
+def run_nsp_tool(args, log=lambda s: None, progress=None, base_done: int = 0, total_job: int = 100,
+                 cancel=None) -> tuple[int, list[str]]:
+    """调用随包附带的 SeedFusion-NSP-Tool.exe（复用主机端转换后端，支持 NSP/NSZ/XCI/XCZ）。"""
+    import subprocess
+    tool = converter_dir() / "SeedFusion-NSP-Tool.exe"
+    if not tool.is_file():
+        raise ConvertError(f"缺少 NS1 转换工具：{tool.name}（应和转换器放在同一目录）")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.Popen([str(tool), *[str(a) for a in args]], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                            bufsize=1, creationflags=flags)
+    lines: list[str] = []
+    last_pct = -1
+    last_text = ""
+    try:
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            if _is_cancelled(cancel):
+                proc.kill()
+                raise ConvertError("已取消")
+            line = raw.rstrip("\r\n")
+            if not line:
+                continue
+            lines.append(line)
+            if line.startswith("PROGRESS "):
+                parts = line.split(" ", 2)
+                try:
+                    pct = int(parts[1])
+                except Exception:
+                    continue
+                text = parts[2] if len(parts) > 2 else ""
+                if pct != last_pct:
+                    last_pct = pct
+                    if progress:
+                        progress(base_done + (total_job - base_done) * max(0, min(pct, 100)) // 100, total_job)
+                    if text != last_text or pct in (0, 100):
+                        last_text = text
+                        log(f"转换 {max(pct, 0)}%：{text or '处理中'}")
+            elif not line.startswith(("PROGRAM ", "UPDATE ", "CONVERT_OK", "CONVERT_ERR")):
+                log(line)
+        rc = proc.wait()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    return rc, lines
+
+
+def list_nsp(path: Path, keys_path: Path, log=lambda s: None, cancel=None) -> tuple[list[dict], str]:
+    if not keys_path.is_file():
+        raise ConvertError(f"缺少 prod.keys：请把主机的 prod.keys 放到转换器目录（{converter_dir()}）后再试。")
+    rc, lines = run_nsp_tool([str(path), str(converter_dir()), str(keys_path), "--list"], log, cancel=cancel)
+    programs: list[dict] = []
+    update = ""
+    err = ""
+    for line in lines:
+        if line.startswith("PROGRAM "):
+            parts = line.split(" ", 4)
+            if len(parts) >= 5:
+                try:
+                    programs.append({"index": int(parts[1]), "title_id": int(parts[2], 16),
+                                     "version": int(parts[3]), "name": parts[4]})
+                except Exception:
+                    pass
+        elif line.startswith("UPDATE "):
+            update = line[7:].strip()
+        elif line.startswith("CONVERT_ERR "):
+            err = line[12:]
+    if rc != 0:
+        if "prod.keys is missing" in err or "keys file" in err.lower():
+            err = f"找不到或无法读取 prod.keys（应放在转换器目录：{keys_path}）"
+        raise ConvertError(err or "读不了这个 NS1 包")
+    if not programs:
+        raise ConvertError("这个包里没有可转换的游戏本体")
+    return programs, update
+
+
+def convert_nsp(job: dict, log=lambda s: None, progress=lambda done, total: None) -> dict:
+    import shutil
+    import tempfile
+    path = Path(job["path"])
+    keys = Path(job.get("keys_path") or default_keys_path())
+    if not keys.is_file():
+        raise ConvertError(f"缺少 prod.keys：请把主机的 prod.keys 放到转换器目录（{converter_dir()}）后再试。")
+    log(f"读取 {path.name}（{fmt_bytes(path.stat().st_size)}）…")
+    programs, update = list_nsp(path, keys, log=log, cancel=job.get("cancel"))
+    idx = job.get("program_index")
+    if idx is None:
+        idx = job.get("title_index") or 0
+    idx = int(idx)
+    if idx < 0 or idx >= len(programs):
+        raise ConvertError(f"程序序号 {idx} 超出范围（共 {len(programs)} 个）")
+    prog = programs[idx]
+    tid = f"{prog['title_id']:016x}"
+    out_root = Path(job["out_root"])
+    layout = job.get("layout", "usb")
+    if layout == "usb":
+        gdir = out_root / "games" / tid
+    elif layout == "sd":
+        gdir = out_root / "switch" / "seedswap" / "games" / tid
+    else:
+        gdir = out_root / tid
+    if gdir.exists() and not job.get("overwrite"):
+        raise ConvertError(f"{gdir} 已经存在（勾上「覆盖」再转）")
+    out_root.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=f".seedfusion_nsp_{tid}_", dir=str(out_root)))
+    try:
+        log(f"本体 {tid}" + (f" + 更新 v{update}" if update else "") + f"：{prog['name']}")
+        rc, lines = run_nsp_tool([str(path), str(stage), str(keys), str(idx)], log, progress, 0, 100,
+                                 job.get("cancel"))
+        ok_line = None
+        err = ""
+        for line in lines:
+            if line.startswith("CONVERT_ERR "):
+                err = line[12:]
+            elif line.startswith("CONVERT_OK\t"):
+                ok_line = line
+        if rc != 0 or not ok_line:
+            if "prod.keys is missing" in err or "keys file" in err.lower():
+                err = f"找不到或无法读取 prod.keys（应放在转换器目录：{keys}）"
+            raise ConvertError(f"NS1 转换失败：{err or '工具没有返回成功结果'}")
+        parts = ok_line.split("\t")
+        if len(parts) < 10:
+            raise ConvertError(f"NS1 工具返回格式异常：{ok_line}")
+        _, rid, name, version, _code, romfs_s, _applied, _failed, warnings, fixes = parts[:10]
+        src = stage / "games" / rid
+        if not src.is_dir():
+            raise ConvertError(f"工具没有生成输出目录，包可能不完整：{path.name}")
+        if gdir.exists():
+            shutil.rmtree(gdir)
+        gdir.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.replace(str(src), str(gdir))
+        except OSError:
+            shutil.move(str(src), str(gdir))
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    name = name.strip() or prog["name"] or tid
+    version = version.strip() or f"v{prog['version']}"
+    if warnings.strip():
+        log("提示：" + warnings.strip())
+    if fixes.strip():
+        log("已应用修复：" + fixes.strip())
+    progress(100, 100)
+    log(f"完成：{gdir}")
+    return {"dir": gdir, "id": rid, "name": name, "version": version,
+            "romfs_size": int(romfs_s), "exefs_size": (gdir / "exefs.nsp").stat().st_size,
+            "files": sum(1 for p in gdir.iterdir() if p.is_file()), "need": int(romfs_s),
+            "layout": layout, "warnings": warnings.strip(), "fixes": fixes.strip()}
+
+
 def convert(job: dict, log=lambda s: None, progress=lambda done, total: None) -> dict:
+    if job["kind"] == "nsp":
+        return convert_nsp(job, log, progress)
     out_root = Path(job["out_root"])
     need_exefs = job.get("exefs_files")
     host = job.get("host_npdm") or host_npdm()
@@ -1220,25 +1398,38 @@ def convert(job: dict, log=lambda s: None, progress=lambda done, total: None) ->
 
 def cli(argv: list[str]) -> int:
     import argparse
-    ap = argparse.ArgumentParser(description="把 .nup 或明文 dump 转成 SeedSwap 游戏目录")
-    ap.add_argument("--nup", help=".nup 文件")
+    ap = argparse.ArgumentParser(description="把 .nup / .nsp(.nsz/.xci/.xcz) / 明文 dump 转成 SeedSwap 游戏目录")
+    ap.add_argument("--nup", help=".nup 文件（不需要 prod.keys）")
+    ap.add_argument("--nsp", help="NS1 游戏包 .nsp / .nsz / .xci / .xcz（需要转换器目录里的 prod.keys）")
+    ap.add_argument("--keys", help="prod.keys 路径（默认用转换器目录里的 prod.keys）")
     ap.add_argument("--dump", help="解包目录（里面有 exefs/ 和 romfs/）")
     ap.add_argument("--out-root", help="输出根目录（U 盘根 / SD 卡根 / 任意文件夹；--list 时不用）")
     ap.add_argument("--layout", choices=("usb", "sd", "dir"), default="usb",
                     help="usb=根目录下的 games/，sd=switch/seedswap/games/，dir=直接放 <根>/<id>")
     ap.add_argument("--name"), ap.add_argument("--publisher")
     ap.add_argument("--version"), ap.add_argument("--version-code", type=int)
-    ap.add_argument("--title-index", type=int, help="有多个本体时选第几个（见 --list）")
+    ap.add_argument("--title-index", type=int, help="有多个本体时选第几个（见 --list；--nsp 时为程序序号）")
     ap.add_argument("--host-npdm", help="自定义宿主 NPDM（默认用内置的）")
     ap.add_argument("--overwrite", action="store_true")
     ap.add_argument("--no-verify", action="store_true",
                     help="写完不跑结构/哈希自校验（默认会跑，只读表，很快）")
-    ap.add_argument("--list", action="store_true", help="只列出 .nup 里的标题")
+    ap.add_argument("--list", action="store_true", help="只列出包里的标题")
     args = ap.parse_args(argv)
 
     if args.list:
+        if args.nsp:
+            try:
+                programs, update = list_nsp(Path(args.nsp), Path(args.keys or default_keys_path()))
+            except ConvertError as e:
+                print(f"失败：{e}")
+                return 1
+            for p in programs:
+                print(f"[{p['index']}] {p['title_id']:016x} 本体 v{p['version']} {p['name']}")
+            if update:
+                print(f"包内更新：{update}")
+            return 0
         if not args.nup:
-            ap.error("--list 需要 --nup")
+            ap.error("--list 需要 --nup 或 --nsp")
         nup = Nup(Path(args.nup))
         for t in nup.titles:
             kind = {0: "本体", 1: "更新", 2: "DLC"}.get(t["kind"], "?")
@@ -1247,16 +1438,21 @@ def cli(argv: list[str]) -> int:
                   f"{meta['name']} {meta['publisher']}")
         return 0
 
-    if not args.nup and not args.dump:
-        ap.error("要么 --nup，要么 --dump")
+    if not args.nup and not args.nsp and not args.dump:
+        ap.error("要么 --nup，要么 --nsp，要么 --dump")
     if not args.out_root:
         ap.error("需要 --out-root")
 
-    job = {"kind": "nup" if args.nup else "dump", "path": args.nup or args.dump,
+    kind = "nup" if args.nup else "nsp" if args.nsp else "dump"
+    job = {"kind": kind, "path": args.nup or args.nsp or args.dump,
            "out_root": args.out_root, "layout": args.layout, "name": args.name,
            "publisher": args.publisher, "version": args.version, "version_code": args.version_code,
            "title_index": args.title_index, "overwrite": args.overwrite,
            "verify": not args.no_verify}
+    if args.nsp:
+        job["program_index"] = args.title_index or 0
+        if args.keys:
+            job["keys_path"] = args.keys
     if args.host_npdm:
         job["host_npdm"] = Path(args.host_npdm).read_bytes()
 
@@ -1316,6 +1512,8 @@ def run_gui(selftest: bool = False) -> int:
             row.pack(fill="x", padx=8, pady=(6, 2))
             ttk.Radiobutton(row, text=".nup 包", variable=self.kind, value="nup",
                             command=self._kind_changed).pack(side="left")
+            ttk.Radiobutton(row, text=".nsp / .nsz / .xci / .xcz（NS1，需 prod.keys）", variable=self.kind, value="nsp",
+                            command=self._kind_changed).pack(side="left", padx=(12, 0))
             ttk.Radiobutton(row, text="解包目录（exefs/ + romfs/）", variable=self.kind, value="dump",
                             command=self._kind_changed).pack(side="left", padx=(12, 0))
 
@@ -1413,6 +1611,10 @@ def run_gui(selftest: bool = False) -> int:
         def _browse(self):
             if self.kind.get() == "nup":
                 p = filedialog.askopenfilename(title="选择 .nup", filetypes=[("NUP 包", "*.nup"), ("所有文件", "*.*")])
+            elif self.kind.get() == "nsp":
+                p = filedialog.askopenfilename(title="选择 NS1 游戏包",
+                                               filetypes=[("NS1 游戏包", "*.nsp *.nsz *.xci *.xcz"),
+                                                          ("所有文件", "*.*")])
             else:
                 p = filedialog.askdirectory(title="选择解包目录（里面有 exefs 和 romfs）")
             if p:
@@ -1457,6 +1659,28 @@ def run_gui(selftest: bool = False) -> int:
                     self._say(f"文件：{path.name}（{fmt_bytes(path.stat().st_size)}）\n"
                               f"标题：本体 {len(self.bases)} 个 · 更新 {updates} 个 · DLC {addons} 个\n"
                               f"控制数据：{'有' if ctl else '没有'}，直接读包内明文，不用密钥")
+                elif self.kind.get() == "nsp":
+                    self.nup = None
+                    keys = default_keys_path()
+                    if not keys.is_file():
+                        self.bases = []
+                        self.title_box["values"] = []
+                        self.name_var.set("")
+                        self.pub_var.set("")
+                        self._say(f"找不到 prod.keys：请把主机的 prod.keys 放到转换器目录：\n{converter_dir()}")
+                        return
+                    programs, update = list_nsp(path, keys)
+                    self.bases = [{"index": p["index"], "title_id": p["title_id"], "version": p["version"],
+                                   "name": p["name"], "publisher": "",
+                                   "version_text": f"v{p['version']}"} for p in programs]
+                    labels = [f"{b['title_id']:016x}  v{b['version']}  {b['name'] or '（无名）'}"
+                              for b in self.bases]
+                    self.title_box["values"] = labels
+                    self.title_box.current(0)
+                    self._fill_meta()
+                    self._say(f"文件：{path.name}（{fmt_bytes(path.stat().st_size)}）\n"
+                              f"本体：{len(self.bases)} 个" + (f" · 包内更新 v{update}" if update else "") + "\n"
+                              f"密钥：已读取转换器目录的 prod.keys（只在本机使用，不会打包）")
                 else:
                     self.nup = None
                     exefs, romfs = path / "exefs", path / "romfs"
@@ -1478,7 +1702,7 @@ def run_gui(selftest: bool = False) -> int:
                 self._say(f"读不了这个输入：{e}")
 
         def _fill_meta(self):
-            if not self.nup or not self.bases:
+            if not self.bases:
                 return
             i = max(self.title_box.current(), 0)
             b = self.bases[min(i, len(self.bases) - 1)]
@@ -1494,7 +1718,11 @@ def run_gui(selftest: bool = False) -> int:
                 return
             path = self.path_var.get().strip()
             if not path:
-                messagebox.showwarning("还没选", "先选一个 .nup 或解包目录")
+                messagebox.showwarning("还没选", "先选一个 .nup、NS1 游戏包或解包目录")
+                return
+            if self.kind.get() == "nsp" and not default_keys_path().is_file():
+                messagebox.showwarning("缺少 prod.keys",
+                                       f"转换 NS1 游戏包需要 prod.keys。\n请把主机的 prod.keys 放到：\n{converter_dir()}")
                 return
             out_root = self.drive_var.get().strip()
             if not out_root:
@@ -1514,6 +1742,9 @@ def run_gui(selftest: bool = False) -> int:
             idx = self.title_box.current()
             if self.kind.get() == "nup" and 0 <= idx < len(self.bases):
                 job["title_index"] = self.bases[idx]["index"]
+            elif self.kind.get() == "nsp" and 0 <= idx < len(self.bases):
+                job["program_index"] = self.bases[idx]["index"]
+                job["keys_path"] = str(default_keys_path())
             self.running = True
             self.cancelled.clear()
             self.go.configure(state="disabled")

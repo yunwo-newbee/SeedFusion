@@ -1,76 +1,77 @@
-SeedFusion PC 转换器 v1.5（独立版，内置 Python）
+SeedFusion PC 转换器 v1.6（独立版，内置 Python）
 ================================================
+
+v1.6 改了什么
+-------------
+- 新增对 NS1 加密游戏包的支持：.nsp / .nsz / .xci / .xcz（原有的 .nup 和明文解包目录照旧可用）。
+- 转换 NS1 包需要 prod.keys：把主机的 prod.keys 放在本转换器目录（和
+  SeedSwap转换器.pyw 同一层），程序会自动读取；也可用命令行 --keys 指定路径。
+  转换器压缩包里不带任何密钥文件，请勿把自己放入 prod.keys 后的文件夹再发给别人。
+- NS1 包由同目录的 SeedFusion-NSP-Tool.exe 处理，它复用 SeedFusion 主机端的 C 转换后端：
+  解密 NSP/NSZ/XCI/XCZ、解压 NCZ、生成 exefs.nsp / romfs.bin / game.ini /
+  control.nacp / icon.jpg，并执行与主机端 v1.0.5~v1.0.9 相同的转换修复：
+    * 《雷顿教授与蒸汽新世界》等 NS1 借壳启动修复（game.ini 写入 needs_temp=1，
+      以及对应的代码修补 / 固定代码 / 语言 / 版本号 / 兼容字等修复）。
+    * 存档大小、临时存储需求等信息写入 game.ini，由主机端 stand-in 按新方式从 SD 卡读写。
+- 界面新增「.nsp / .nsz / .xci / .xcz（NS1，需 prod.keys）」输入类型；读包后会列出包内本体，
+  多程序包可在「标题」下拉里选择。
+- SeedFusion-NSP-Tool.exe 必须和转换器放在同一目录，整个文件夹一起拷走。
 
 v1.5 改了什么
 -------------
 - 支持 .nup 自带的 add-on content（DLC）：基础游戏写完后自动调用同目录的
   SeedFusion-DLC-Tool.exe，把 .nup 里的 DLC 内容追加进 romfs.bin 的 __aoc/，
   并同步修补 exefs.nsp 里的 SDK 挂载代码（和主机端转换 / Add Home 同一套逻辑）。
-  例如 Super Mario Party Jamboree 本体 5.79G + 内置 DLC 7.38G，转换结果约 13.2G，
-  不会再只剩 5.79G。转换完游戏目录会多一个 exefs-nodlc.nsp（无 DLC 的代码备份），
-  不要删；game.ini 里的 romfs_size、dlc、dlc_names 会自动写好。
-- DLC 处理需要 SeedFusion-DLC-Tool.exe 和转换器放在同一个目录，整个文件夹一起拷走。
-- 空间检查会把内置 DLC 的大小算进去。
+  转换完游戏目录会多一个 exefs-nodlc.nsp（无 DLC 的代码备份），不要删；
+  game.ini 里的 romfs_size、dlc、dlc_names 会自动写好。
 
-v1.4 改了什么
--------------
-- 取消 NX2-FLOW 相关功能：只输出 SeedFusion / SeedSwap 认的标准游戏目录
-  （exefs.nsp、romfs.bin、game.ini，可选 control.nacp、icon.jpg），
-  不再提供“解压 exefs.nsp 以适配 nx2-flow”的选项，也不会生成 exefs/ 之类的多余文件夹。
-  上一版 v1.3 解压出来的 exefs/ 目录留在游戏目录里时，SeedFusion 按 R3 回传会校验报错并导致
-  该游戏文件丢失；如果之前的游戏目录是用 v1.3 转的，请删掉该游戏目录（games/<id>）
-  用 v1.4 或更新版重转一次。
-- 脱离环境，自带 Python：本目录下 python/ 已内置运行所需的完整 Python 3.15.2 运行时
-  （含 tkinter 界面库、compression.zstd、可选 Pillow 图像缩图），电脑上不装 Python 也能用。
-  整个文件夹可以直接拷到别的 Windows 电脑上运行。
-- 转换逻辑与 v1.2 相同：对齐 SeedSwap 1.11.0 的 .nup 读取规则（共享文件项、未使用目录、
-  目录 count 修复与目录树校验），转换后自校验（只读 romfs 头表，大包秒级）。
-
-v1.2 / v1.1 的说明见文末“历史”。
+v1.4 改了什么（摘要）
+---------------------
+- 只输出 SeedFusion / SeedSwap 认的标准游戏目录（exefs.nsp、romfs.bin、game.ini，
+  可选 control.nacp、icon.jpg），不再生成 exefs/ 等 nx2-flow 用的多余目录。
+- 自带 Python 运行时（python/），电脑上不装 Python 也能用。
 
 干什么用的
 ----------
-把 .nup 包（或者已经解包好的明文 dump）在电脑上直接转成 SeedFusion 能跑的游戏目录，
-不用在 Switch 上花几个小时转：
+把 .nup 包、NS1 游戏包（.nsp / .nsz / .xci / .xcz）或已解包的明文 dump，在电脑上直接转成
+SeedFusion 能跑的游戏目录，不用在 Switch 上花几个小时转：
 
     games/<title id>/
         exefs.nsp      代码镜像（宿主 NPDM + 游戏的 META 字段）
-        romfs.bin      游戏数据（标准 RomFS 镜像，边解压边写；.nup 自带 DLC 追加在 __aoc/）
-        exefs-nodlc.nsp  有内置 DLC 时生成的无 DLC 代码备份（保留，主机端移除 DLC 会用到）
-        game.ini       库信息（名字、发行商、版本、DLC 记录都在里面）
-        control.nacp   有就带上
-        icon.jpg       有就带上（自动缩到 256×256）
+        romfs.bin      游戏数据（标准 RomFS 镜像；.nup 自带 DLC 追加在 __aoc/）
+        exefs-nodlc.nsp  有内置 DLC 时生成的无 DLC 代码备份（保留）
+        game.ini       库信息（名字、发行商、版本、needs_temp、DLC 记录等）
+        control.nacp   有就带上（NS1 包一定会写出）
+        icon.jpg       有就带上
 
 转完把整个 games 文件夹拷到 SD 卡：SD:/switch/seedswap/games/<id>
-（或按 SeedFusion 的 U 盘直跑格式放到 U 盘 <盘根>/games/<id>，界面里选「U 盘」这一项）。
+（或按 SeedFusion 的 U 盘直跑格式放到 U 盘 <盘根>/games/<id>，界面里选「U 盘」）。
 
 目录里不要放额外的文件夹（例如 nx2-flow 的 exefs/ 解包目录），否则主机端回传会报错。
 
-不需要密钥
-----------
-.nup 里的内容是明文或 zstd / lz4b 压缩的，本工具直接读，不需要 prod.keys，也不解密。
-加密的 NSP / XCI 请先用 hactool / nut 解成明文 dump 再来。
+
+关于 prod.keys（只影响 .nsp / .nsz / .xci / .xcz）
+--------------------------------------------------
+- .nup 里的内容是明文或 zstd / lz4b 压缩的，不需要 prod.keys。
+- .nsp / .nsz / .xci / .xcz 通常是加密的，转换器会读取自己目录下的 prod.keys。
+  把 prod.keys 放在 SeedSwap转换器.pyw / 启动转换器.bat 同一目录即可。
+- 本压缩包内不包含 prod.keys、title.keys 或任何密钥文件。
+- 转换完成后，如需分享转换器，请确认目录中没有留下 prod.keys。
 
 
 怎么用（图形界面）
 ------------------
-1. 双击本目录里的「启动转换器.bat」（它调用内置的 python\pythonw.exe 运行转换器）。
-2. 「1. 输入」选「.nup 包」，点「选择…」挑一个 .nup；
-   也可以选「解包目录」，指向含 exefs/ 和 romfs/ 的文件夹。
-3. 选完会自动读出标题：本体 / 更新 / DLC 的数量、名称、发行商、版本都填好，可以手改。
-   一个包里有多份本体时，用「标题」下拉换。
-4. 「3. 输出位置」：
-   - U 盘（<盘根>/games/<id>）   ← 直接往 U 盘写，边解压边落盘
-   - SD 卡（switch/seedswap/games/<id>）
-   - 普通文件夹（<根>/<id>）
-   选盘符，或者点「选文件夹…」自己挑目录。
-   这一行右边有两个勾：「覆盖已有同名游戏」和「转换后自校验（结构 + 哈希）」。
-   自校验默认勾着——它只读 romfs 的头和那几张表（几十 KB 到几 MB），不读数据区，
-   90 GB 的包也是秒级；真遇到盘特别慢想再省一点，可以取消这个勾。
+1. 双击本目录里的「启动转换器.bat」。
+2. 「1. 输入」选择：
+   - 「.nup 包」：点「选择…」挑一个 .nup（不需要密钥）；
+   - 「.nsp / .nsz / .xci / .xcz（NS1，需 prod.keys）」：先把 prod.keys 放进本目录，
+     再选游戏包；
+   - 「解包目录」：指向含 exefs/ 和 romfs/ 的文件夹。
+3. 选完会自动读出标题信息，可以手改；一个包里有多份本体时，用「标题」下拉换。
+4. 「3. 输出位置」选 U 盘（<盘根>/games/<id>）、SD 卡（switch/seedswap/games/<id>）
+   或普通文件夹（<根>/<id>）。右边两个勾：覆盖已有同名游戏、转换后自校验。
 5. 点「开始转换」。下面有进度条和日志，结束会弹窗告诉你转好的目录。
-   「打开输出目录」直接跳到 games 那一层。
-
-转换过程中随时可以「取消」，已经写了一半的目录会被删掉，不留垃圾。
+   转换过程中随时可以「取消」，已经写了一半的目录会被删掉，不留垃圾。
 
 
 怎么用（命令行，方便批量）
@@ -79,58 +80,55 @@ v1.2 / v1.1 的说明见文末“历史”。
 
     python\python.exe "SeedSwap转换器.pyw" --list --nup a.nup
     python\python.exe "SeedSwap转换器.pyw" --nup a.nup --out-root E:\ --layout usb --overwrite
+    python\python.exe "SeedSwap转换器.pyw" --list --nsp game.nsp
+    python\python.exe "SeedSwap转换器.pyw" --nsp game.nsp --out-root E:\ --layout usb --overwrite
+    python\python.exe "SeedSwap转换器.pyw" --nsp game.xci --keys D:\keys\prod.keys --out-root E:\
     python\python.exe "SeedSwap转换器.pyw" --dump D:\dump\game --out-root E:\ --layout sd
 
+    --nsp 文件        NS1 包（.nsp/.nsz/.xci/.xcz），默认读取本目录的 prod.keys
+    --keys 文件       指定 prod.keys 路径（默认转换器目录/prod.keys）
     --layout usb   写到 <root>/games/<id>
     --layout sd    写到 <root>/switch/seedswap/games/<id>
     --layout dir   写到 <root>/<id>
     --name / --publisher / --version / --version-code   覆盖自动读出来的信息
-    --title-index N   包里有多份本体时选第 N 个（先用 --list 看）
-    --host-npdm f     换一个宿主 NPDM（默认用内置的 1604 字节那份）
-    --no-verify       写完不跑自校验（默认跑，只读表，很快）
+    --title-index N   包里有多份本体时选第 N 个（--nsp 时为程序序号，先用 --list 看）
+    --host-npdm f     换一个宿主 NPDM（仅 .nup / dump）
+    --no-verify       写完不跑自校验（仅 .nup / dump）
+    --overwrite       覆盖已有同名游戏
 
 
 它会自己做的检查
 ----------------
-- .nup 文件头的 SHA-256、每个文件条目的 SHA-256 都对一遍，包损坏会直接报错，不会写出半成品。
-  这一步是边读边算的，不额外占内存，也不额外读一遍盘。
-- 输出目录写完后按宿主的读法再走一遍：目录链、兄弟链、按名字哈希查找，逐项对文件清单和大小。
-  只读 romfs 的头和那几张表（几十 KB 到几 MB），不碰数据区，大包也是秒级；
-  想跳过就取消「转换后自校验（结构 + 哈希）」，命令行加 --no-verify。
-- 写之前先看目标盘剩余空间，不够就拦下来（需要 romfs + 32 MB/更多的代码镜像）。
+- .nup：文件头 SHA-256、每个文件条目的 SHA-256 都校验，包损坏直接报错。
+- NS1 包：复用主机端 pkg/ncz 解密与解压校验，先落临时目录，成功后才移动到目标目录；
+  失败或取消不会留下半成品。
+- 写完后按宿主的读法校验 romfs 目录链、兄弟链、按名字哈希查找（Python 流程）。
+- 写之前检查目标盘剩余空间，不够就拦下来。
 
 
 运行环境
 --------
-- 直接使用本目录内置的 python\（Python 3.15.2，含 tkinter、compression.zstd、Pillow），
-  无需在电脑上安装 Python，也不依赖环境变量或注册表。
+- 直接使用本目录内置的 python\（含 tkinter、compression.zstd、Pillow），
+  无需安装 Python，也不依赖环境变量或注册表。
 - 常驻内存只有几 MB 的块，90 GB 的包也不会把内存吃爆，但目标盘要有足够空间。
-- 要放到别的电脑上：把整个 SeedFusion-PC-Converter-v1.4 文件夹一起拷走即可。
+- 整个文件夹一起拷走即可（SeedSwap转换器.pyw、SeedFusion-DLC-Tool.exe、
+  SeedFusion-NSP-Tool.exe、python/、说明文档）。
 
 
 它做不到的事（和主机端一致）
 ----------------------------
-- 不做主机侧的 compat 补丁、fixes / compat_words 那几项（PC 端没有对应的补丁表）。
-- 不把 DLC 拆成单独的 dlc 目录；.nup 自带的 addon 会内置进游戏目录的 romfs.bin（v1.5+），
-  但单独下载的 NSP 格式 DLC 仍需在主机端用「添加 DLC」安装。
-- 不解密：加密包先解包。
+- 不把单独下载的 NSP 格式 DLC 拆成独立 dlc 目录；.nup 自带的 addon 会内置进
+  游戏目录的 romfs.bin（v1.5+），单独下载的 DLC 仍需在主机端用「添加 DLC」安装。
 - 挂到主页（安装到 HOME）仍然要在主机上做。
 - 不支持 NX2-FLOW 的模块/目录结构（exefs/ 解包目录、romfs.map 等都不要用本工具生成）。
-
-
-历史
-----
-v1.5：支持 .nup 自带 DLC 内置到 romfs.bin/__aoc/ 并同步修补 exefs.nsp（新增 SeedFusion-DLC-Tool.exe）。
-v1.3：曾加入“解压 exefs.nsp 以适配 nx2-flow”选项——已取消（会在游戏目录里多出
-      nx2-flow 用的文件夹，SeedFusion R3 回传时报错并导致游戏文件丢失）。
-v1.2：对齐 SeedSwap 1.11.0 的 .nup 读取规则：支持多个目录共享同一个文件项、允许包里存在
-      未使用的目录、补齐目录 count 为 0 的自动修复和目录树校验。
-v1.1：转换后自校验（只读 romfs 头表，大包秒级）；界面加“转换后自校验”勾选，命令行 --no-verify。
+- .nup 与明文 dump 仍走原有纯 Python 转换流程；需要主机端 fixes / compat_words 的，
+  请用 --nsp（NS1 包）走 SeedFusion-NSP-Tool.exe。
 
 
 排错
 ----
+- 「缺少 prod.keys」：把 prod.keys 放到转换器目录，或用 --keys 指定。
 - 「这不是 .nup 文件」：选错文件，或者这个包是旧版/别的格式。
 - 「文件表校验失败」：包没下完或者坏了，重新下。
-- 「这个 .nup 里没有本体的代码」：只有更新包，得配本体一起。
-- 「空间不够」：换盘或者先清空间；U 盘直接写，不需要中间副本。
+- 「这个包里没有本体」：只有更新包或 DLC，得配本体一起。
+- 「空间不够」：换盘或者先清空间。

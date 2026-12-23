@@ -471,6 +471,17 @@ void stream_abort(StreamSrc *s) {
     mutexUnlock(&s->m);
 }
 
+void stream_fail_partial(StreamSrc *s) {
+    if (!s) return;
+    mutexLock(&s->m);
+    snprintf(s->err, sizeof(s->err), "电脑没有传完就断开了（已传 %llu / %llu MB）",
+             (unsigned long long)(s->written >> 20), (unsigned long long)(s->size >> 20));
+    s->failed = true;
+    s->eof = true;
+    condvarWakeAll(&s->cv);
+    mutexUnlock(&s->m);
+}
+
 int stream_read(StreamSrc *s, uint64_t off, void *buf, size_t n, size_t *got) {
     if (got) *got = 0;
     if (!s) return -1;

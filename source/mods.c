@@ -765,7 +765,8 @@ static size_t sfce_fit_utf8(const char *s, size_t len, size_t cap) {
 /* SFCE1 format:
  *   SFCE1
  *   [entry name]                      optional named group
- *   W|on|ptr|type|value|mod|anchor_off|anchor_abs|noffs|off0|off1|off2|addr|name
+ *   W|on|ptr|type|value|mod|anchor_off|anchor_abs|noffs|off0|off1|off2|off3|off4|addr|name
+ * (older 14-field lines with only off0..off2 are also accepted)
  * W lines inside a [group] belong to that group (one toggleable entry in the UI);
  * W lines without a group header are individual legacy entries. */
 int sfce_sections(const char *text, size_t n, CheatSection *out, int max, char *err, size_t errn) {
@@ -815,8 +816,12 @@ int sfce_sections(const char *text, size_t n, CheatSection *out, int max, char *
             continue;
         }
         if (!(text[ls] == 'W' && text[ls + 1] == '|')) continue;
-        /* W|on|ptr|type|value|mod|anchor_off|anchor_abs|noffs|off0|off1|off2|addr|name */
+        /* W|on|ptr|type|value|mod|anchor_off|anchor_abs|noffs|off0|off1|off2|off3|off4|addr|name
+         * old 14-field lines: name is field 13; new 16-field lines: name is field 15 */
         const char *p = text + ls, *end = text + le;
+        int pipes = 0;
+        for (const char *q = text + ls; q < end; q++) if (*q == '|') pipes++;
+        const int name_field = (pipes >= 15) ? 15 : 13;
         int field = 0;
         int on = 0;
         int ptr = 0;
@@ -827,7 +832,7 @@ int sfce_sections(const char *text, size_t n, CheatSection *out, int max, char *
             while (q < end && *q != '|') q++;
             if (field == 1) on = (p < q && *p == '1');
             if (field == 2) ptr = (p < q && *p == '1');
-            if (field == 13) {
+            if (field == name_field) {
                 name = p;
                 name_len = (size_t)(end - p);
                 break;
@@ -977,11 +982,13 @@ bool mods_sfce_rename(const char *dir, const char *name, int idx, const char *ne
         } else {
             int s = next_sec++;
             if (s == idx) {
-                size_t pipes = 0, p = ts, nmpos = le;
-                for (; p < le; p++) {
+                size_t pipes = 0, total_pipes = 0, p = ts, nmpos = le;
+                for (; p < le; p++) if (src[p] == '|') total_pipes++;
+                const size_t target_pipe = (total_pipes >= 15) ? 15 : 13;
+                for (p = ts; p < le; p++) {
                     if (src[p] == '|') {
                         pipes++;
-                        if (pipes == 13) { nmpos = p + 1; break; }
+                        if (pipes == target_pipe) { nmpos = p + 1; break; }
                     }
                 }
                 while (nmpos < le && src[nmpos] == ' ') nmpos++;

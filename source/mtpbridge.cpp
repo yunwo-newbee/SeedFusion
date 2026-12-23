@@ -767,10 +767,19 @@ namespace {
             StreamSrc *s = g_job.src;
             if (s) {
                 seedmtp_mark("mtp:CloseFile 收尾");
-                if (stream_size(s) == 0) {
-                    stream_set_size(s, stream_written(s));
+                const uint64_t want = stream_size(s);
+                const uint64_t got = stream_written(s);
+                if (want == 0) {
+                    stream_set_size(s, got);
+                    stream_finish(s);
+                } else if (got < want) {
+                    seedmtp_ui_note("传输没传完就断开了：%llu / %llu MB",
+                                    (unsigned long long)(got >> 20),
+                                    (unsigned long long)(want >> 20));
+                    stream_fail_partial(s);
+                } else {
+                    stream_finish(s);
                 }
-                stream_finish(s);
                 file->impl = nullptr;
                 return;
             }

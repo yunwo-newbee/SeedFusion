@@ -44,6 +44,10 @@ int stream_fit_size(StreamSrc *s, uint64_t size);
 void stream_set_size(StreamSrc *s, uint64_t size);
 void stream_finish(StreamSrc *s);
 void stream_abort(StreamSrc *s);
+/* The computer closed the file before sending all the bytes it announced.
+ * Marks the stream failed with a clear message instead of letting the
+ * converter mistake the partial upload for a damaged package. */
+void stream_fail_partial(StreamSrc *s);
 
 /* Reader side: the converter. Blocks until the bytes have arrived. */
 int stream_read(StreamSrc *s, uint64_t off, void *buf, size_t n, size_t *got);
