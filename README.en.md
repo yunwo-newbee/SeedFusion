@@ -1,4 +1,4 @@
-﻿# SeedFusion v1.0.6
+# SeedFusion v1.0.14
 
 **作者 / Author: Yunwo**
 
@@ -13,7 +13,7 @@ The other small features and the file manager were made along the way once we ha
 
 > SeedFusion 1.0.0 is the successor of SeedSwap-MTP: a rewritten touch-first UI, file manager, Mods page, Home page tools and built-in Chinese/English switching. A few internal paths and logs still say `seedswap` to stay compatible with existing data directories.
 >
-> **The conversion backend is aligned with upstream SeedSwap 1.12.0** (package parsing, NUP/NSP/XCI conversion and the library format share the same code base as SeedSwap 1.12.0).
+> **The conversion backend is aligned with upstream SeedSwap 1.13.0** (package parsing, NUP/NSP/XCI conversion and the library format share the same code base as SeedSwap 1.13.0).
 >
 > **v1.0.6 fixes missing bundled DLC in `.nup` conversion**: MTP streaming conversion and the PC converter now embed `.nup` add-on content into the game folder (Jamboree converts to about 13.2 GB: 5.79 GB base + 7.38 GB DLC instead of 5.79 GB only). The release ships three assets: `SeedFusion-v1.0.6.zip`, `SeedFusion-PC-Converter-v1.5.zip` and `kaiHEN-20261219.1-nx2fork-main.zip`.
 
@@ -41,7 +41,7 @@ The other small features and the file manager were made along the way once we ha
 | **USB scan / convert / run from drive** | Superfloppy, MBR and GPT layouts. With an nx2-enabled kaiHEN, a game can stay on the drive while only its code is copied into a host slot |
 | **Fragmented exFAT speed-up** | Patches kaiHEN `usbms` so fragmented exFAT drives no longer fall back to slow cluster-by-cluster reads — USB game reads go from ~3 MiB/s to ~59 MiB/s |
 | **Mods** | The **Mods** page lists, installs and removes RomFS/LayeredFS mods; the built-in applet guard keeps controller changes, the software keyboard and pop-ups from freezing |
-| **Cheats** | Switch the **Mods** page to **Cheats** for `.pchtxt` (multi-section, toggle each) and `.ips/.ips32` under `SD:/switch/seedswap/cheats/<Title ID>/`; press A to toggle, X to write into the game, restart to apply |
+| **Cheats** | Two ways: 1) switch the **Mods** page to **Cheats** for `.pchtxt` (multi-section, toggle each) and `.ips/.ips32` under `SD:/switch/seedswap/cheats/<Title ID>/`; press A to toggle, X to write into the game, restart to apply. 2) **Built-in in-game live cheat engine** (libinject Hub + Cheat Engine): automatically installed for every 64-bit game launched through a host; press `L + Down` in-game to open the Hub, then scan/filter/edit memory values with a numeric keypad. The top row of **Mods → Cheats** toggles it on/off (A) and cycles the open hotkey presets (X): `L + Down`, `ZL + Down`, `ZL + ZR`, `L + R + Down`, `L + R` |
 | **Saves** | The **Saves** page backs up and restores each game's save, with an automatic extra backup before overwriting |
 | **Home page tools** | Manage Home menu entries, hide/restore update prompts, repair broken entries |
 | **File manager** | Touch-driven copy, move, paste, create folder and delete across SD card and USB drives |
@@ -148,6 +148,7 @@ The first two provide nx2's RomFS redirection (running games straight from the d
 ### 4.5 Saves / Mods / Home / File manager
 - **Saves**: view, back up and restore saves; an extra backup is made automatically before overwriting.
 - **Mods**: install or remove mods from their folders; exit any running game before changing mods.
+- **In-game Cheat Engine**: SeedFusion automatically installs the built-in libinject Hub + Cheat Engine as a `subsdk` in the active host's `exefs/` (second-highest free slot; the highest stays reserved for the built-in stand-in). In any 64-bit game launched through a host, press `L + Down` to open the Hub → **Cheat Engine**: enter the current value on the numeric keypad → `First scan`, change the value in game, enter the new value → `Next scan`, pick a result with `use`, type the target value → `write value to selected`. Supports `u32 / u16 / u8`; scanning is chunked across frames so the game stays responsive. Open **Mods → Cheats**: the top **In-game Cheat Engine** row toggles the feature (A) and cycles hotkey presets (X), or tap the hotkey box; presets include `L + Down`, `ZL + Down`, `ZL + ZR`, `L + R + Down`, `L + R`.
 - **Home**: manage Home menu entries, hide/restore update prompts and repair entries.
 - **File manager**: touch-based copy, move, new folder and delete between the SD card and USB drives.
 
@@ -237,7 +238,7 @@ SeedFusion is built in the GPL-2.0 ecosystem; the full source is in this reposit
 
 | Library / project | License | What SeedFusion uses |
 |---|---|---|
-| **SeedSwap** (Hinoaaaaaf212/SeedSwap, originally from the community, **conversion backend aligned with SeedSwap 1.12.0**) | GPL-2.0 | Conversion backend and library format: NSP/XCI/NUP parsing and unpacking, `nup_romfs()` and related conversion paths, `exefs.nsp` + `romfs.bin` + `control.nacp` layout, and some original file headers. SeedFusion rewrites the UI (`ui.c`, `gfx.c`, `home.c`, ...) and extends USB, mods and saves |
+| **SeedSwap** (Hinoaaaaaf212/SeedSwap, originally from the community, **conversion backend aligned with SeedSwap 1.13.0**) | GPL-2.0 | Conversion backend and library format: NSP/XCI/NUP parsing and unpacking, `nup_romfs()` and related conversion paths, `exefs.nsp` + `romfs.bin` + `control.nacp` layout, and some original file headers. SeedFusion rewrites the UI (`ui.c`, `gfx.c`, `home.c`, ...) and extends USB, mods and saves |
 | **libhaze** (neofaucheur) | GPL-2.0 | MTP responder: `haze::PtpResponder`, `haze::AsyncUsbServer`, `haze::FileSystemProxyImpl`, file callbacks (create/write/read/close session) for the PC drop drive |
 | **libnx** (devkitPro) | ISC/Zlib | Console service wrappers: `fs`, the `usb:hs` domain (OpenClientSession / QueryAvailableInterface / AcquireInterface / BindBuffer), `hid` touch, `pad` / `applet`, threads and mutexes |
 | **libounce** | provided with kaiHEN | Switch 2 runtime, graphics/input init and NRO loader specs |
@@ -252,7 +253,7 @@ SeedFusion is built in the GPL-2.0 ecosystem; the full source is in this reposit
 | **devkitPro / devkitA64 / portlibs** | their licenses | Toolchain and `switch2` runtime libraries |
 
 ### Upstreams
-- Conversion backend upstream: <https://github.com/Hinoaaaaaf212/SeedSwap> (GPL-2.0). Conversion logic tracks it, **aligned with SeedSwap 1.12.0**; if a conversion problem also happens there, it likely comes from upstream. This repository focuses on the UI, touch, USB I/O, mods/saves and the Chinese/English switch.
+- Conversion backend upstream: <https://github.com/Hinoaaaaaf212/SeedSwap> (GPL-2.0). Conversion logic tracks it, **aligned with SeedSwap 1.13.0**; if a conversion problem also happens there, it likely comes from upstream. This repository focuses on the UI, touch, USB I/O, mods/saves and the Chinese/English switch.
 - kaiHEN 20261208.1 base: <https://github.com/SeanHeuc/kaihen/releases/tag/20261208.1> (base repo; its upstream is <https://github.com/ouncebrew/kaihen>, GPL-2.0)
 - nx2-flow / nx2-flow fork: <https://github.com/Olmectron/nx2-flow> (fork zip <https://github.com/Olmectron/nx2-flow/releases/download/v0.8.2/kaihen-nx2-fork-20261208.1.zip>)
 - libhaze: <https://github.com/neofaucheur/libhaze>

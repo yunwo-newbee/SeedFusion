@@ -114,7 +114,9 @@ bool user_name(const Uid *uid, char *out, size_t n);
 
 typedef struct { uint64_t id; char name[64]; int platform; uint64_t edition; } AppEntry;
 int apps_list(AppEntry **out);
+int apps_ids(uint64_t **out);
 uint64_t plat_own_program(void);
+const char *plat_program_path(void);
 
 static inline uint64_t edition_program(uint64_t app, unsigned index) {
     return app >> 56 == 0x01 && index >= 1 && index <= 0x0f
@@ -159,6 +161,7 @@ void home_close(void);
 int64_t home_free_space(void);
 int home_record_exists(uint64_t app);
 int home_placeholder_create(const uint8_t content[16], uint8_t placeholder_out[16], int64_t size);
+int home_placeholder_has(const uint8_t placeholder[16]);
 int home_placeholder_write(const uint8_t placeholder[16], int64_t off, const void *buf, size_t n);
 int home_placeholder_delete(const uint8_t placeholder[16]);
 int home_content_register(const uint8_t content[16], const uint8_t placeholder[16]);

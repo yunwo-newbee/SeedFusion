@@ -1,10 +1,10 @@
-﻿ifeq ($(strip $(DEVKITPRO)),)
+ifeq ($(strip $(DEVKITPRO)),)
 $(error "Please set DEVKITPRO in your environment")
 endif
 
 TARGET := SeedFusion
-APP_VERSION := 1.0.10
-VERSION := 1.12.0
+APP_VERSION := 1.0.14
+VERSION := 1.13.0
 ADD_TO_HOME := 1
 EDITION_HOSTS := 0
 BUILD := build
@@ -30,7 +30,7 @@ $(BUILD):
 	mkdir -p $@
 
 CSOURCES := main model util gfx i18n i18n_table nsp plat_switch font_data compat_game crypto dlcpkg dumpcheck users aoc dlc_game \
-    ncz pkg stage fixes compat_words convert mods hosts klfs home vfs_split wb nup nupkg titleinfo stand streamsrc ui usbmsc \
+    ncz pkg stage fixes compat_words convert mods hosts klfs home vfs_split wb nup nupkg nup_home home_prebuild titleinfo stand overlay streamsrc update ui usbmsc \
     usbmove region_core region
 COMPAT := a64 nsofile cmpt compat
 HAZE := async_usb_server device_properties event_reactor haze log ptp_object_database ptp_object_heap \
@@ -38,11 +38,13 @@ HAZE := async_usb_server device_properties event_reactor haze log ptp_object_dat
 
 OBJS := $(addprefix $(BUILD)/,$(addsuffix .o,$(CSOURCES))) \
     $(addprefix $(BUILD)/compat_,$(addsuffix .o,$(COMPAT))) \
-    $(BUILD)/mtpbridge.o $(BUILD)/stb_impl.o $(BUILD)/zbic.o $(BUILD)/sigplugin.o $(BUILD)/standinmod.o \
+    $(BUILD)/mtpbridge.o $(BUILD)/stb_impl.o $(BUILD)/zbic.o $(BUILD)/sigplugin.o $(BUILD)/standinmod.o $(BUILD)/overlaymod.o \
     $(BUILD)/ff.o $(BUILD)/ffunicode.o \
     $(addprefix $(BUILD)/haze_,$(addsuffix .o,$(HAZE)))
 HEADERS := $(wildcard source/*.h) $(wildcard third_party/fatfs/*.h) $(wildcard source/compat/*.h) $(wildcard libhaze/include/*.h) \
     $(wildcard libhaze/include/haze/*.h)
+
+$(BUILD)/main.o: Makefile
 
 $(BUILD)/%.o: source/%.c $(HEADERS) | $(BUILD)
 	$(PREFIX)gcc $(CFLAGS) -c $< -o $@
@@ -60,6 +62,9 @@ $(BUILD)/sigplugin.o: source/sigplugin.S plugin/seedswap-sig.nso | $(BUILD)
 	$(PREFIX)gcc $(ARCH) -c $< -o $@
 
 $(BUILD)/standinmod.o: source/standinmod.S standin/standin.nso standin/standin-lang.nso | $(BUILD)
+	$(PREFIX)gcc $(ARCH) -c $< -o $@
+
+$(BUILD)/overlaymod.o: source/overlaymod.S overlay/cheat-overlay.nso | $(BUILD)
 	$(PREFIX)gcc $(ARCH) -c $< -o $@
 
 $(BUILD)/ff.o: third_party/fatfs/ff.c third_party/fatfs/ff.h source/ffconf.h | $(BUILD)

@@ -2,6 +2,7 @@
 #pragma once
 #include "model.h"
 #include "pkg.h"
+#include "nup.h"
 
 #define CONVERT_MAX_PROGRAMS 256
 
@@ -13,6 +14,7 @@ typedef struct {
     char note[160];
     bool with_update;
     uint64_t romfs_size;
+    uint64_t code_image_size;
     bool romfs_packed;
     int library;
     VersionRelation relation;
@@ -27,7 +29,8 @@ typedef struct {
     char display_version[32];
     char base_kind[8], update_kind[8];
     ConvertProgram programs[CONVERT_MAX_PROGRAMS];
-    int count;
+    int count, addons;
+    bool direct;
     int64_t sd_free;
     /* Where the converted copy goes (VFS_SD or VFS_USB) and what that volume has
      * free right now. */
@@ -60,3 +63,5 @@ bool convert_plan(const Library *L, const char *base_path, const char *update_pa
 const char *convert_blocker(const Library *L, const ConvertPlan *plan, int program, bool allow_older);
 bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_older, const char *keys_path, ProgressFn cb,
                  ConvertResult *res, char *err, size_t errn);
+bool convert_run_direct(Library *L, const ConvertPlan *plan, int program, const char *keys_path, NupWriteFn write,
+                        void *user, ProgressFn cb, ConvertResult *res, char *err, size_t errn);

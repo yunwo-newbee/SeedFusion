@@ -652,6 +652,16 @@ uint64_t plat_own_program(void) {
     return p ? strtoull(p, NULL, 16) : 0;
 }
 
+int apps_ids(uint64_t **out) {
+    AppEntry *apps = NULL;
+    int n = apps_list(&apps), cap = 0;
+    *out = NULL;
+    for (int i = 0; i < n; i++)
+        if (grow(out, &cap, i + 1, sizeof(**out))) (*out)[i] = apps[i].id;
+    free(apps);
+    return n;
+}
+
 int apps_list(AppEntry **list) {
     const char *a = getenv("SEEDSWAP_APPS");
     *list = NULL;
@@ -772,6 +782,12 @@ int home_placeholder_create(const uint8_t content[16], uint8_t placeholder_out[1
     if (!f || ftruncate(fileno(f), size)) { if (f) fclose(f); snprintf(g_home_err, sizeof(g_home_err), "create %s", path); return -1; }
     fclose(f);
     return 0;
+}
+int home_placeholder_has(const uint8_t placeholder[16]) {
+    char name[33], path[600];
+    hexs(placeholder, 16, name);
+    if (home_path(path, sizeof(path), "placeholders", name, ".nca")) return -1;
+    return access(path, F_OK) == 0 ? 1 : 0;
 }
 int home_placeholder_write(const uint8_t placeholder[16], int64_t off, const void *buf, size_t n) {
     if (!g_home_is_open || home_failed("home_placeholder_write")) return -1;
@@ -1114,7 +1130,7 @@ bool plat_https_get(const char *url, uint8_t **out, size_t *n, size_t max, Https
         snprintf(err, errn, "已停止。");
         return false;
     }
-    char cur[1100];
+    char cur[2048];
     snprintf(cur, sizeof(cur), "%s", url);
     for (int hop = 0; hop < 8; hop++) {
         for (const char *c = cur; *c; c++)
@@ -1122,8 +1138,8 @@ bool plat_https_get(const char *url, uint8_t **out, size_t *n, size_t max, Https
                 snprintf(err, errn, "Odd address.");
                 return false;
             }
-        char host[256] = "", path[1100] = "/";
-        if (sscanf(cur, "https://%255[^/]%1099s", host, path) < 1 ||
+        char host[256] = "", path[2048] = "/";
+        if (sscanf(cur, "https://%255[^/]%2047s", host, path) < 1 ||
             titleinfo_host_policy(host, path) == TITLEINFO_HOST_REFUSED) {
             snprintf(err, errn, "Refused: %.200s", cur);
             return false;
@@ -1135,7 +1151,7 @@ bool plat_https_get(const char *url, uint8_t **out, size_t *n, size_t max, Https
             return false;
         }
         close(fd);
-        char cmd[1800], status[1200] = "";
+        char cmd[4096], status[2100] = "";
         snprintf(cmd, sizeof(cmd), "curl -s -m 30 --max-redirs 0 -A '" TITLEINFO_USER_AGENT "' -H 'Accept: "
                  TITLEINFO_ACCEPT "' -H 'Accept-Language: " TITLEINFO_ACCEPT_LANGUAGE
                  "' -o '%s' -w '%%{http_code} %%{redirect_url}' '%s'", tmp, cur);
@@ -1170,6 +1186,11 @@ bool plat_https_get(const char *url, uint8_t **out, size_t *n, size_t max, Https
     }
     snprintf(err, errn, "Too many redirects.");
     return false;
+}
+
+const char *plat_program_path(void) {
+    const char *p = getenv("SEEDSWAP_NRO");
+    return p ? p : "";
 }
 
 bool plat_keyboard(const char *guide, const char *initial, char *out, size_t outn) {

@@ -530,6 +530,9 @@ static bool ui_progress(float frac, const char *text) {
 
 /* Converts every program of one dump into the SeedSwap library. */
 static bool convert_dump(const char *path, uint64_t *app_id_out, int64_t *version_out, char *err, size_t errn) {
+    /* The UI works on its own Library; refresh ours first so an MTP job never
+     * converts against the state from before the user switched or deleted a game. */
+    lib_load(&L);
     ConvertPlan plan;
     memset(&plan, 0, sizeof(plan));
     seedmtp_mark("转换：读包里的计划");
@@ -566,6 +569,7 @@ static bool convert_dump(const char *path, uint64_t *app_id_out, int64_t *versio
  * need its gigabytes copied again just to get a home menu entry. */
 static bool install_convert_library(const char *path, const char *brief, uint64_t *app_id_out, bool *fresh_out,
                                    char *err, size_t errn) {
+    lib_load(&L);
     ConvertPlan plan;
     memset(&plan, 0, sizeof(plan));
     if (!convert_plan(&L, path, NULL, KEYS, &plan, err, errn)) return false;

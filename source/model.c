@@ -17,6 +17,7 @@
 #include "region.h"
 #include "sigcmd.h"
 #include "stage.h"
+#include "overlay.h"
 #include "stand.h"
 #include "usbmsc.h"
 #include "users.h"
@@ -151,9 +152,17 @@ static void sd_migrate_host_save(Library *L, Host *h, const Game *g) {
     char mark[24] = "", slot[256], tmp[280], old[280], parent[256];
     if (!L || !h || !game_sd_save(g) || !L->play_user_set || uid_protected(&L->play_user)) return;
     if (host_sd_mark(h, mark, sizeof(mark)) && !strcmp(mark, g->id)) return;
+    slot_path(L, g->id, slot, sizeof(slot));
+    bool have_slot = false;
+    TreeStats have = {0};
+    if (vfs_stat(VFS_SD, slot, &have_slot, NULL) == 0 && have_slot) tree_stats(VFS_SD, slot, &have);
+    if (have.files > 0) {
+        app_log("saves on SD: %s already has a save in %s (%d files); host %s's save is not copied over it", g->id, slot,
+                have.files, h->hex);
+        return;
+    }
     save_set_title(h->id);
     if (save_mount(&L->play_user, false) != 0) return; /* no save of the host title: nothing to move over */
-    slot_path(L, g->id, slot, sizeof(slot));
     snprintf(tmp, sizeof(tmp), "%s.mig", slot);
     snprintf(old, sizeof(old), "%s.old", slot);
     snprintf(parent, sizeof(parent), "%s/%s", SAVES_DIR, g->id);
@@ -381,6 +390,10 @@ static void host_dress(const Host *h, bool self) {
                                lib_language(h->active_id), temp, saves,
                                sd_saves ? strtoull(h->active_id, NULL, 16) : 0) && sd_saves;
     else stand_clear(h->dir, "host");
+    if (loaded && h->active_id[0] && strlen(h->active_id) == 16)
+        overlay_apply(h->dir, exefs_module_slots(exefs), wide);
+    else
+        overlay_clear(h->dir);
     if (h->dir[0]) host_sd_mark_set(h, sd_saves ? h->active_id : NULL);
     free(host);
     free(game);
@@ -391,9 +404,20 @@ static void host_undress(const Host *h) {
     char err[200];
     klfs_set_replace(h->dir, false);
     stand_clear(h->dir, "host");
+    overlay_clear(h->dir);
     host_sd_mark_set(h, NULL);
     klfs_set_npdm(h->dir, NULL, 0);
     klfs_park_own(h->dir, false, err, sizeof(err));
+}
+
+void lib_overlay_refresh(Library *L) {
+    for (int i = 0; i < L->hs.count; i++) {
+        Host *h = &L->hs.list[i];
+        if (!h->overlay_present) continue;
+        uint64_t tid = h->active_id[0] && strlen(h->active_id) == 16 ? strtoull(h->active_id, NULL, 16) : 0;
+        if (tid) host_dress(h, same_s2_app(tid, h->run));
+        else overlay_clear(h->dir);
+    }
 }
 
 static bool write_state(const Library *L, uint64_t forget) {
@@ -787,6 +811,7 @@ void lib_load(Library *L) {
         if (!h->overlay_present) {
             char e2[200];
             stand_clear(h->dir, "host");
+            overlay_clear(h->dir);
             klfs_set_npdm(h->dir, NULL, 0);
             klfs_park_own(h->dir, false, e2, sizeof(e2));
             continue;
@@ -2331,6 +2356,11 @@ uint64_t lib_unknown_program(const Library *L, int idx) {
     return folder_program(L->hs.list[g->host].dir);
 }
 
+uint64_t lib_host_program(const Library *L) {
+    const Host *h = lib_host(L);
+    return h && h->dir[0] ? folder_program(h->dir) : 0;
+}
+
 bool lib_link_unknown(Library *L, int idx, int gi, char *err, size_t errn) {
     Game *g = &L->games[idx];
     if (!g->unknown || g->host < 0 || g->host >= L->hs.count) {
@@ -2547,3 +2577,95 @@ bool lib_apply_language(Library *L, const char *id) {
     return true;
 }
 
+
+const char *lib_host_forget_blocker(const Library *L, int host) {
+    const Host *h = &L->hs.list[host];
+    if (L->journal_pending) return "The last switch didn't finish. Check the Log tab first.";
+    if (home_is_ours(h->id)) return "SeedSwap put this game on HOME. Remove it on the HOME page instead.";
+    if (h->overlay_present) return "A game is in this host. Switch the host back to itself first.";
+    if (!L->hs.ini) return "SeedSwap always keeps one host. Add another one first.";
+    return NULL;
+}
+
+bool lib_host_forget(Library *L, int host, char *err, size_t errn) {
+    uint64_t id = L->hs.list[host].id, run = L->hs.list[host].run;
+    const char *why = lib_host_forget_blocker(L, host);
+    if (why) {
+        snprintf(err, errn, "%s", why);
+        return false;
+    }
+    if (!lib_host_remove(L, id, err, errn)) return false;
+    if (L->hs.ini && hosts_find(&L->hs, id) >= 0) {
+        snprintf(err, errn, "Another list on the SD card still names this host.");
+        return false;
+    }
+    uint64_t ids[2] = {id, run};
+    for (int i = 0; i < (run != id ? 2 : 1); i++) {
+        char dir[SS_PATH_MAX + 20];
+        bool d = false;
+        snprintf(dir, sizeof(dir), "%s/%016llx", HOSTS_DIR, (unsigned long long)ids[i]);
+        if (vfs_stat(VFS_SD, dir, &d, NULL) != 0) continue;
+        if (vfs_rmtree(VFS_SD, dir) != 0) {
+            snprintf(err, errn, "It's no longer a host, but SD:%s couldn't be deleted: %s", dir, vfs_last_error());
+            app_log("ERROR host %016llx: %s", (unsigned long long)id, err);
+            return false;
+        }
+        app_log("host %016llx: SD:%s deleted", (unsigned long long)id, dir);
+    }
+    return true;
+}
+
+static uint64_t *g_here;
+static int g_here_count = -1;
+
+void lib_console_refresh(void) {
+    free(g_here);
+    g_here_count = apps_ids(&g_here);
+}
+
+bool lib_host_gone(uint64_t id) {
+    if (g_here_count <= 0) return false;
+    for (int i = 0; i < g_here_count; i++)
+        if (((g_here[i] ^ id) & 0x00fffffffffff000ull) == 0) return false;
+    return true;
+}
+
+static bool host_holds_game(const Library *L, int host) {
+    if (L->hs.list[host].overlay_present) return true;
+    for (int i = 0; i < L->count; i++)
+        if (!L->games[i].builtin && L->games[i].host == host) return true;
+    return false;
+}
+
+int lib_hosts_drop_gone(Library *L, char *names, size_t n, bool *signature) {
+    int dropped = 0;
+    uint64_t *ids = calloc((size_t)L->hs.count + 1, sizeof(*ids));
+    names[0] = 0;
+    *signature = false;
+    lib_console_refresh();
+    if (ids && L->hs.ini && !L->journal_pending)
+        for (int i = 0; i < L->hs.count; i++)
+            if (lib_host_gone(L->hs.list[i].id)) ids[i] = L->hs.list[i].id;
+    for (int k = 0, count = L->hs.count; ids && k < count; k++) {
+        int i = ids[k] ? hosts_find(&L->hs, ids[k]) : -1;
+        if (i < 0 || home_is_ours(ids[k])) continue;
+        Host h = L->hs.list[i];
+        char err[300];
+        if (host_holds_game(L, i)) {
+            app_log("host %s: %s is not on the console; it stays because a game is in it", h.hex, h.name);
+            continue;
+        }
+        if (!lib_host_remove(L, h.id, err, sizeof(err))) {
+            app_log("ERROR host %s: %s", h.hex, err);
+            continue;
+        }
+        if (L->hs.ini && hosts_find(&L->hs, h.id) >= 0) continue;
+        app_log("host %s: %s is not on the console any more", h.hex, h.name);
+        size_t at = strlen(names);
+        snprintf(names + at, n - at, "%s%s", at ? ", " : "", h.name);
+        *signature |= h.npdm;
+        dropped++;
+    }
+    free(ids);
+    return dropped;
+}

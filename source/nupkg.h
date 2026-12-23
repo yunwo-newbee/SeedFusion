@@ -14,6 +14,7 @@ typedef struct {
     size_t icon_size;
     uint64_t lookup_id;
     uint32_t store_languages;
+    const uint8_t *program_content_id;
 } NupHomeStyle;
 
 bool nupkg_build(const char *nup_path, const NupHomeStyle *style, char *out_path, size_t outn,
@@ -29,6 +30,7 @@ bool nupkg_stub_program(const uint8_t *code, size_t code_n, uint64_t program_id,
 #define NUPKG_IVFC_BLOCK 0x4000u
 #define NUPKG_IVFC_LEVELS 6
 uint8_t *nupkg_small_romfs(const StagePfsFile *f, int n, size_t *size);
+bool nupkg_pfs_section_size(size_t size, uint64_t *section_size);
 bool nupkg_pfs_head(const uint8_t *pfs, size_t size, uint8_t fs[0x200], uint8_t **head, size_t *head_size,
                     uint64_t *section_size);
 typedef struct {

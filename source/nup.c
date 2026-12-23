@@ -21,6 +21,8 @@
 #define CODEC_LZ4B 2
 #define TABLE_MAX (512ull * 1024 * 1024)
 #define MAX_ENTRIES (1u << 26)
+#define MAX_UNFOLDED (1u << 23)
+#define MAX_LAYERS 4
 #define DATA_START 0x200u
 #define DIR_FIXED 0x18
 #define FILE_FIXED 0x20
@@ -41,6 +43,11 @@ static bool fail(char *err, size_t errn, const char *text) {
     return false;
 }
 
+typedef struct {
+    uint32_t dirs, files;
+    bool data;
+} TreeSize;
+
 struct Nup {
     NupReadFn read;
     void *user;
@@ -51,6 +58,7 @@ struct Nup {
     uint64_t nfiles, nchildren, names_size;
     const uint8_t *dirs, *files, *children, *names;
     NupTitle *titles;
+    TreeSize *sizes;
     uint64_t *blob_off, *blob_size;
     int count, base, newest, under;
     uint32_t repaired;
@@ -98,6 +106,12 @@ static uint32_t sub_dir(const Nup *n, uint32_t dir, const char *name) {
         if (v < n->ndirs && name_is(n, dir_at(n, v), name)) return v;
     }
     return NUP_NONE;
+}
+
+static uint32_t edition_dir(const Nup *n, uint32_t root) {
+    uint32_t program = sub_dir(n, root, "program"), one = sub_dir(n, program, "1");
+    if (one == NUP_NONE) one = sub_dir(n, program, "program1");
+    return one != NUP_NONE ? one : sub_dir(n, root, "program1");
 }
 
 static bool has_code(const Nup *n, const NupTitle *t) { return t->exefs != NUP_NONE && rd32(dir_at(n, t->exefs) + 12); }
@@ -167,6 +181,7 @@ void nup_close(Nup *n) {
     if (!n) return;
     free(n->toc);
     free(n->titles);
+    free(n->sizes);
     free(n->blob_off);
     free(n->blob_size);
     free(n->cache);
@@ -192,52 +207,94 @@ static void repair_counts(Nup *n, uint64_t capacity) {
     n->repaired = nw;
 }
 
+static uint32_t add_capped(uint32_t a, uint32_t b) { return a + b < MAX_UNFOLDED ? a + b : MAX_UNFOLDED; }
 
-static bool check_tree(const Nup *n, char *err, size_t errn) {
-    uint32_t *dirs = malloc(sizeof(*dirs) * n->ndirs);
-    uint8_t *seen = calloc(n->ndirs + n->nfiles, 1);
-    uint8_t *slots = calloc((n->nchildren + 7) / 8, 1);
-    const char *why = "Not enough memory.";
-    if (!dirs || !seen || !slots) goto done;
-
-    why = "The .nup's folders do not form a proper tree: the dump is damaged.";
+static bool size_trees(Nup *n, char *err, size_t errn) {
+    const uint64_t nodes = n->ndirs + n->nfiles;
+    uint32_t *parents = calloc(n->ndirs, 4), *order = malloc(4 * (size_t)n->ndirs), *in = calloc((size_t)nodes, 4);
+    uint32_t count = 0;
+    bool ok = false;
+    n->sizes = calloc(n->ndirs, sizeof(*n->sizes));
+    if (!parents || !order || !in || !n->sizes) {
+        fail(err, errn, "Not enough memory.");
+        goto done;
+    }
     for (uint32_t i = 0; i < n->ndirs; i++) {
         const uint8_t *d = dir_at(n, i);
-        uint32_t first = rd32(d + 8), count = rd32(d + 12);
-        for (uint32_t k = first; k < first + count; k++) {
-            uint8_t bit = 1u << (k & 7);
-            if ((slots[k >> 3] & bit) || child_at(n, k) >= n->ndirs + n->nfiles) goto done;
-            slots[k >> 3] |= bit;
+        for (uint32_t k = 0; k < rd32(d + 12); k++) {
+            uint32_t v = child_at(n, (uint64_t)rd32(d + 8) + k);
+            if (v >= nodes || in[v] == i + 1) {
+                char name[128];
+                name_of(n, d, name, sizeof(name));
+                snprintf(err, errn, "The .nup's folder \"%s\" lists %s: the dump is damaged.", name,
+                         v >= nodes ? "a file that isn't there" : "the same file twice");
+                goto done;
+            }
+            in[v] = i + 1;
+            if (v < n->ndirs) parents[v]++;
         }
     }
-
-    uint32_t count = 0;
-    for (int i = 0; i < n->count; i++) {
-        uint32_t root = n->titles[i].root;
-        if (seen[root]) goto done;
-        seen[root] = 1;
-        dirs[count++] = root;
-    }
+    for (uint32_t i = 0; i < n->ndirs; i++)
+        if (!parents[i]) order[count++] = i;
     for (uint32_t i = 0; i < count; i++) {
-        const uint8_t *d = dir_at(n, dirs[i]);
-        uint32_t first = rd32(d + 8), end = first + rd32(d + 12);
-        for (uint32_t k = first; k < end; k++) {
-            uint32_t v = child_at(n, k);
-            if (seen[v]) goto done;
-            seen[v] = 1;
-            if (v < n->ndirs) dirs[count++] = v;
-        }
-        for (uint32_t k = first; k < end; k++) {
-            uint32_t v = child_at(n, k);
-            if (v >= n->ndirs) seen[v] = 0;
+        const uint8_t *d = dir_at(n, order[i]);
+        for (uint32_t k = 0; k < rd32(d + 12); k++) {
+            uint32_t v = child_at(n, (uint64_t)rd32(d + 8) + k);
+            if (v < n->ndirs && !--parents[v]) order[count++] = v;
         }
     }
-    why = NULL;
+    if (count < n->ndirs) {
+        fail(err, errn, "The .nup has a folder that is inside itself: the dump is damaged.");
+        goto done;
+    }
+    while (count) {
+        uint32_t i = order[--count];
+        const uint8_t *d = dir_at(n, i);
+        TreeSize *s = &n->sizes[i];
+        s->dirs = 1;
+        for (uint32_t k = 0; k < rd32(d + 12); k++) {
+            uint32_t v = child_at(n, (uint64_t)rd32(d + 8) + k);
+            if (v < n->ndirs) {
+                s->dirs = add_capped(s->dirs, n->sizes[v].dirs);
+                s->files = add_capped(s->files, n->sizes[v].files);
+                s->data |= n->sizes[v].data;
+            } else {
+                s->files = add_capped(s->files, 1);
+                s->data |= rd64(file_at(n, v - n->ndirs) + 8) != 0;
+            }
+        }
+    }
+    ok = true;
 done:
-    free(slots);
-    free(seen);
-    free(dirs);
-    return !why || fail(err, errn, why);
+    free(parents);
+    free(order);
+    free(in);
+    return ok;
+}
+
+static void leave_out(NupTitle *x) {
+    x->update = x->addon = false;
+    x->exefs = x->romfs = x->romfs_below = NUP_NONE;
+}
+
+static void drop_older_addons(Nup *n) {
+    for (int i = 0; i < n->count; i++)
+        for (int k = 0; k < n->count && n->titles[i].addon; k++) {
+            NupTitle *a = &n->titles[i], *b = &n->titles[k];
+            if (i != k && b->addon && a->title_id == b->title_id)
+                leave_out(b->version > a->version ? a : b);
+        }
+}
+
+static int edition_update(const Nup *n, uint64_t id) {
+    int best = -1;
+    for (int i = 0; i < n->count; i++) {
+        const NupTitle *x = &n->titles[i];
+        if (x->update && (x->title_id >> 56) == 0x04 && has_code(n, x) &&
+            ((x->title_id ^ id) & 0x00FFFFFFFFFFF000ull) == 0 &&
+            (best < 0 || x->version > n->titles[best].version)) best = i;
+    }
+    return best;
 }
 
 static int update_for_empty_base(const Nup *n, uint64_t id) {
@@ -251,27 +308,8 @@ static int update_for_empty_base(const Nup *n, uint64_t id) {
 }
 
 static bool check_update_data(const Nup *n, const NupTitle *t, char *err, size_t errn) {
-    uint32_t *dirs = malloc(sizeof(*dirs) * n->ndirs);
-    if (!dirs) return fail(err, errn, "Not enough memory.");
-    uint32_t count = 1;
-    dirs[0] = t->romfs;
-    for (uint32_t i = 0; i < count; i++) {
-        const uint8_t *d = dir_at(n, dirs[i]);
-        for (uint32_t k = 0; k < rd32(d + 12); k++) {
-            uint32_t v = child_at(n, (uint64_t)rd32(d + 8) + k);
-            if (v < n->ndirs) {
-                if (count >= n->ndirs) {
-                    free(dirs);
-                    return fail(err, errn, "The .nup's game data folders are damaged.");
-                }
-                dirs[count++] = v;
-            } else if (rd64(file_at(n, v - n->ndirs) + 8)) {
-                free(dirs);
-                return true;
-            }
-        }
-    }
-    free(dirs);
+    if ((t->romfs != NUP_NONE && n->sizes[t->romfs].data) ||
+        (t->romfs_below != NUP_NONE && n->sizes[t->romfs_below].data)) return true;
     return fail(err, errn, "The .nup's update has no game data for its empty base.");
 }
 
@@ -316,7 +354,7 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
     uint64_t names_off = rd64(t + 0x18);
     n->names_size = rd64(t + 0x20);
     if (memcmp(t, "TOC\x01", 4) || !ntitles || ntitles != rd32(h + 0x48) ||
-        ndirs < 2ull * ntitles || ndirs > MAX_ENTRIES || n->nfiles > MAX_ENTRIES) {
+        !ndirs || ndirs > MAX_ENTRIES || n->nfiles > MAX_ENTRIES) {
         fail(err, errn, "The .nup's file table has a layout SeedSwap does not know.");
         goto bad;
     }
@@ -342,13 +380,13 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
     uint64_t capacity = (names_off - children_off) / 4;
     repair_counts(n, capacity);
     for (uint32_t i = 0; i < n->ndirs; i++) n->nchildren += rd32(dir_at(n, i) + 12);
-    if (n->nchildren > capacity) {
+    if (n->nchildren > MAX_ENTRIES) {
         fail(err, errn, "A folder entry in the .nup is damaged.");
         goto bad;
     }
     for (uint32_t i = 0; i < n->ndirs; i++) {
         const uint8_t *e = dir_at(n, i);
-        if ((rd32(e + 4) && !name_ok(n, e)) || (uint64_t)rd32(e + 8) + rd32(e + 12) > n->nchildren) {
+        if ((rd32(e + 4) && !name_ok(n, e)) || (uint64_t)rd32(e + 8) + rd32(e + 12) > capacity) {
             fail(err, errn, "A folder entry in the .nup is damaged.");
             goto bad;
         }
@@ -367,10 +405,9 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
             goto bad;
         }
     }
-    bool tree = true;
-
+    if (!size_trees(n, err, errn)) goto bad;
     n->base = n->newest = -1;
-    for (uint32_t i = 0; tree && i < ntitles; i++) {
+    for (uint32_t i = 0; i < ntitles; i++) {
         const uint8_t *r = t + 0x30 + 0x40 * i;
         NupTitle *x = &n->titles[i];
         x->title_id = rd64(r);
@@ -387,42 +424,37 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
         }
         n->blob_off[i] = rd64(r + 32);
         n->blob_size[i] = rd32(r + 40);
-        bool inner = false;
-        if (x->update && x->exefs == NUP_NONE && x->romfs == NUP_NONE && x->root < n->ndirs) {
-            uint32_t program = sub_dir(n, sub_dir(n, x->root, "program"), "1");
-            x->exefs = sub_dir(n, program, "exefs");
-            x->romfs = sub_dir(n, program, "romfs");
-            inner = x->exefs != NUP_NONE && x->romfs != NUP_NONE;
-            if (inner) x->title_id = 0x0400000000000000ull | (x->title_id & 0x00FFFFFFFFFFF000ull) | 1;
+        x->record_offset = n->blob_off[i];
+        x->record_size = n->blob_size[i];
+        x->romfs_below = NUP_NONE;
+        const char *lost = x->root >= n->ndirs ? "main" : x->exefs != NUP_NONE && x->exefs >= n->ndirs ? "exefs"
+                         : x->romfs != NUP_NONE && x->romfs >= n->ndirs ? "romfs" : NULL;
+        if (lost) {
+            snprintf(err, errn, "The .nup's %s folder for %016llx isn't there: the dump is damaged.", lost,
+                     (unsigned long long)x->title_id);
+            goto bad;
         }
-        bool no_code = !x->update && x->exefs == NUP_NONE;
-        bool no_data = kind == 0 && !(x->title_id & 0x800) && x->romfs == NUP_NONE;
-        if (x->root >= n->ndirs || (!no_code && x->exefs >= n->ndirs) ||
-            (!no_data && x->romfs >= n->ndirs) || n->blob_off[i] > size ||
-            n->blob_size[i] > size - n->blob_off[i] || n->blob_size[i] > META_MAX) {
-            tree = false;
-            break;
-        }
-        const uint8_t *root = dir_at(n, x->root);
-        bool ex = no_code, ro = no_data;
-        for (uint32_t k = 0; k < rd32(root + 12); k++) {
-            uint32_t v = child_at(n, (uint64_t)rd32(root + 8) + k);
-            ex |= v == x->exefs;
-            ro |= v == x->romfs;
-        }
-        if (!inner && (!ex || !ro || (!no_code && !name_is(n, dir_at(n, x->exefs), "exefs")) ||
-                       (!no_data && !name_is(n, dir_at(n, x->romfs), "romfs")) ||
-                       (no_data && rd32(root + 12) != (no_code ? 0 : 1)))) {
-            tree = false;
-            break;
+        if (n->blob_off[i] > size || n->blob_size[i] > size - n->blob_off[i] || n->blob_size[i] > META_MAX) {
+            snprintf(err, errn, "The .nup's details for %016llx point outside the file: it is cut short or damaged.",
+                     (unsigned long long)x->title_id);
+            goto bad;
         }
         n->count++;
+        uint32_t edition = x->addon ? NUP_NONE : edition_dir(n, x->root), code = sub_dir(n, edition, "exefs");
+        if (code != NUP_NONE && (x->exefs == NUP_NONE || x->exefs == code)) {
+            uint32_t data = sub_dir(n, edition, "romfs");
+            x->exefs = code;
+            x->title_id = 0x0400000000000000ull | (x->title_id & 0x00FFFFFFFFFFF000ull) | 1;
+            if (x->romfs == NUP_NONE || x->romfs == data) x->romfs = sub_dir(n, x->root, "romfs");
+            if (data != NUP_NONE) {
+                x->romfs_below = x->romfs;
+                x->romfs = data;
+            }
+        }
+        if ((x->addon && x->romfs == NUP_NONE) || (x->update && x->exefs == NUP_NONE && x->romfs == NUP_NONE))
+            leave_out(x);
     }
-    if (!tree) {
-        fail(err, errn, "The .nup's folders do not form a proper tree: the dump is damaged.");
-        goto bad;
-    }
-    if (!check_tree(n, err, errn)) goto bad;
+    drop_older_addons(n);
     n->under = -1;
     int base_s2 = -1, base0 = -1, base_prog = -1;
     for (int i = 0; i < n->count; i++) {
@@ -474,8 +506,23 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
             (x_s2 == cur_s2 && x->version > n->titles[n->newest].version))
             n->newest = i;
     }
+    for (int i = 0; n->base >= 0 && i < n->count; i++) {
+        const NupTitle *x = &n->titles[i], *t = &n->titles[n->newest];
+        if (x->update && x->exefs == NUP_NONE && (x->title_id & ~0x800ull) == (t->title_id & ~0x800ull) &&
+            x->version > (t->update ? t->version : 0)) {
+            snprintf(err, errn, "The .nup's update v%u has game data but no code (exefs).", x->version);
+            goto bad;
+        }
+    }
     if (empty_base) {
         n->newest = update_for_empty_base(n, nup_base(n)->title_id);
+        if (n->newest < 0 || !has_code(n, &n->titles[n->newest])) {
+            int s2 = edition_update(n, nup_base(n)->title_id);
+            if (s2 >= 0) {
+                n->titles[s2].title_id &= ~0x800ull;
+                n->base = n->newest = s2;
+            }
+        }
         const NupTitle *t = nup_newest(n);
         if (!t || !has_code(n, t)) {
             fail(err, errn, "The .nup has an empty base and needs a matching update with the game's code.");
@@ -484,6 +531,12 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
         if (!check_update_data(n, t, err, errn)) goto bad;
     }
     if (n->newest >= 0) {
+        NupTitle *latest = &n->titles[n->newest];
+        const NupTitle *first = nup_base(n);
+        if (latest->romfs == NUP_NONE && (latest->title_id & ~0x800ull) == first->title_id) {
+            latest->romfs = first->romfs;
+            latest->romfs_below = first->romfs_below;
+        }
         uint64_t tid = n->titles[n->newest].title_id & ~0x800ull;
         if ((tid >> 56) == 0x04 && (tid & 0xfff) && (tid & 0xfff) < 0x10) {
             uint64_t s1 = (tid & 0x00fffffffffff000ull) | 0x0100000000000000ull;
@@ -504,7 +557,7 @@ Nup *nup_open(NupReadFn read, void *user, uint64_t size, char *err, size_t errn)
             fail(err, errn, "The .nup has no code for its game.");
             goto bad;
         }
-        if (n->titles[n->base].romfs == NUP_NONE && has_code(n, &n->titles[n->base]) && n->under < 0) {
+        if (t->romfs == NUP_NONE && n->under < 0) {
             fail(err, errn, "The .nup has the game's code but not its data.");
             goto bad;
         }
@@ -518,6 +571,23 @@ bad:
 
 const NupTitle *nup_base(const Nup *n) { return n->base >= 0 ? &n->titles[n->base] : NULL; }
 const NupTitle *nup_newest(const Nup *n) { return n->newest >= 0 ? &n->titles[n->newest] : NULL; }
+
+uint32_t nup_exefs_span_count(const Nup *n, const NupTitle *t) {
+    if (!n || !t || t->exefs == NUP_NONE) return 0;
+    return rd32(dir_at(n, t->exefs) + 12);
+}
+
+bool nup_exefs_span(const Nup *n, const NupTitle *t, uint32_t index, uint64_t *off, uint64_t *stored) {
+    if (!n || !t || t->exefs == NUP_NONE || index >= nup_exefs_span_count(n, t)) return false;
+    const uint8_t *d = dir_at(n, t->exefs);
+    uint32_t v = child_at(n, (uint64_t)rd32(d + 8) + index);
+    if (v < n->ndirs) return false;
+    const uint8_t *e = file_at(n, v - n->ndirs);
+    if (off) *off = rd64(e + 16);
+    if (stored) *stored = rd64(e + 24);
+    return true;
+}
+
 const NupTitle *nup_under(const Nup *n) { return n->under >= 0 ? &n->titles[n->under] : NULL; }
 
 int nup_addon_count(const Nup *n) {
@@ -559,7 +629,6 @@ static const uint8_t *field(const uint8_t *b, uint64_t size, uint16_t type, uint
 }
 
 void nup_field_text(NupField field, char *out, size_t outn) {
-    // Some packages carry other data under a text field's number (a 32-byte hash as the publisher, for one).
     if (field.data && !pkg_text_ok((const char *)field.data, field.size)) field.size = 0;
     pkg_copy_text(out, outn, (const char *)field.data, field.size);
 }
@@ -837,6 +906,28 @@ static int file_read(Nup *n, const uint8_t *e, uint8_t *out) {
     return r;
 }
 
+bool nup_exefs_image_capacity(const Nup *n, const NupTitle *t, uint64_t *size, char *err, size_t errn) {
+    if (!n || !t || t->exefs == NUP_NONE) return fail(err, errn, "This part of the .nup has no code.");
+    const uint8_t *d = dir_at(n, t->exefs);
+    uint64_t total = 0, names = 0;
+    uint32_t count = rd32(d + 12);
+    if (!count || count > STAGE_MAX_FILES + 1) return fail(err, errn, "The game's code folder in the .nup is unexpected.");
+    for (uint32_t k = 0; k < count; k++) {
+        uint32_t v = child_at(n, (uint64_t)rd32(d + 8) + k);
+        if (v < n->ndirs) return fail(err, errn, "The game's code folder in the .nup is unexpected.");
+        const uint8_t *e = file_at(n, v - n->ndirs);
+        uint64_t file_size = rd64(e + 8), name_len = rd32(e + 4);
+        if (!name_len || name_len >= 32 || file_size > STAGE_EXEFS_MAX || file_size > STAGE_EXEFS_MAX - total)
+            return fail(err, errn, "The game's code folder in the .nup is too large.");
+        total += file_size;
+        names += name_len + 1;
+    }
+    uint64_t unpadded = 16 + 0x18ull * count + names + total + STAGE_NPDM_PAD;
+    if (unpadded > STAGE_EXEFS_MAX) return fail(err, errn, "The game's code in the .nup is too large.");
+    *size = unpadded;
+    return true;
+}
+
 bool nup_exefs(Nup *n, const NupTitle *t, uint64_t program_id, StageExefs *out, char *err, size_t errn) {
     memset(out, 0, sizeof(*out));
     if (t->exefs == NUP_NONE) return fail(err, errn, "This part of the .nup has no code.");
@@ -917,7 +1008,7 @@ bool nup_exefs(Nup *n, const NupTitle *t, uint64_t program_id, StageExefs *out, 
 
 typedef struct {
     uint32_t *dir, *dir_parent, *dir_meta;
-    uint32_t *dir2;
+    uint32_t *layer[MAX_LAYERS];
     uint32_t nd;
     uint32_t *file, *file_parent, *file_meta;
     uint64_t *file_off;
@@ -934,7 +1025,7 @@ static void build_free(Build *b) {
     free(b->dir);
     free(b->dir_parent);
     free(b->dir_meta);
-    free(b->dir2);
+    for (int i = 0; i < MAX_LAYERS; i++) free(b->layer[i]);
     free(b->file);
     free(b->file_parent);
     free(b->file_meta);
@@ -977,26 +1068,36 @@ static bool same_name(const Nup *n, const uint8_t *x, const uint8_t *y) {
 
 static bool build_plan(Nup *n, const NupTitle *t, Build *b, char *err, size_t errn) {
     memset(b, 0, sizeof(*b));
-    if (t->romfs == NUP_NONE && (t->addon || !nup_under(n)))
-        return fail(err, errn, "This part of the .nup has no game data.");
-    uint64_t cap_f = n->nchildren + 1;
-    b->dir = malloc(4 * (size_t)n->ndirs);
-    b->dir_parent = malloc(4 * (size_t)n->ndirs);
-    b->dir_meta = malloc(4 * (size_t)n->ndirs);
-    b->dir2 = malloc(4 * (size_t)n->ndirs);
-    b->file = malloc(4 * (size_t)cap_f);
-    b->file_parent = malloc(4 * (size_t)cap_f);
-    if (!b->dir || !b->dir_parent || !b->dir_meta || !b->dir2 || !b->file || !b->file_parent) goto nomem;
-    const NupTitle *under = t->addon ? NULL : nup_under(n);
-    if (under == t) under = NULL;
-    b->dir[0] = under ? under->romfs : t->romfs;
-    b->dir2[0] = under ? t->romfs : NONE;
+    const NupTitle *under = t->addon || nup_under(n) == t ? NULL : nup_under(n);
+    const uint32_t roots[MAX_LAYERS] = {under ? under->romfs_below : NONE, under ? under->romfs : NONE, t->romfs_below,
+                                        t->romfs};
+    uint32_t layers = 0, cap_d = 0, cap_f = 0, top[MAX_LAYERS];
+    for (int i = 0; i < MAX_LAYERS; i++) {
+        if (roots[i] == NONE) continue;
+        cap_d = add_capped(cap_d, n->sizes[roots[i]].dirs);
+        cap_f = add_capped(cap_f, n->sizes[roots[i]].files);
+        top[layers++] = roots[i];
+    }
+    if (!layers) return fail(err, errn, "This part of the .nup has no game data.");
+    if (cap_d >= MAX_UNFOLDED || cap_f >= MAX_UNFOLDED)
+        return fail(err, errn, "The game data has too many files for a RomFS image.");
+    b->dir = malloc(4 * (size_t)cap_d);
+    b->dir_parent = malloc(4 * (size_t)cap_d);
+    b->dir_meta = malloc(4 * (size_t)cap_d);
+    b->file = malloc(4 * (size_t)(cap_f + 1));
+    b->file_parent = malloc(4 * (size_t)(cap_f + 1));
+    if (!b->dir || !b->dir_parent || !b->dir_meta || !b->file || !b->file_parent) goto nomem;
+    for (uint32_t i = 0; i < layers; i++) {
+        if (!(b->layer[i] = malloc(4 * (size_t)cap_d))) goto nomem;
+        b->layer[i][0] = top[i];
+    }
+    b->dir[0] = top[0];
     b->dir_parent[0] = 0;
     b->nd = 1;
     for (uint32_t i = 0; i < b->nd; i++) {
         uint32_t d0 = b->nd, f0 = b->nf;
-        for (int side = 0; side < 2; side++) {
-            uint32_t src = side ? b->dir2[i] : b->dir[i];
+        for (uint32_t side = 0; side < layers; side++) {
+            uint32_t src = b->layer[side][i];
             if (src == NONE) continue;
             const uint8_t *d = dir_at(n, src);
             for (uint32_t k = 0; k < rd32(d + 12); k++) {
@@ -1007,17 +1108,17 @@ static bool build_plan(Nup *n, const NupTitle *t, Build *b, char *err, size_t er
                         goto fail_free;
                     }
                     for (uint32_t q = d0; side && q < b->nd && j == NONE; q++)
-                        if (b->dir2[q] == NONE && same_name(n, dir_at(n, b->dir[q]), dir_at(n, v))) j = q;
+                        if (b->layer[side][q] == NONE && same_name(n, dir_at(n, b->dir[q]), dir_at(n, v))) j = q;
                     if (j != NONE) {
-                        b->dir2[j] = v;
+                        b->layer[side][j] = v;
                         continue;
                     }
-                    if (b->nd >= n->ndirs) {
+                    if (b->nd >= cap_d) {
                         fail(err, errn, "The .nup's game data folders are damaged.");
                         goto fail_free;
                     }
                     b->dir_parent[b->nd] = i;
-                    b->dir2[b->nd] = NONE;
+                    for (uint32_t s = 0; s < layers; s++) b->layer[s][b->nd] = s == side ? v : NONE;
                     b->dir[b->nd++] = v;
                 } else {
                     for (uint32_t q = f0; side && q < b->nf && j == NONE; q++)
@@ -1190,6 +1291,29 @@ typedef struct {
     FastSha256 *sha;
 } Writer;
 
+typedef struct {
+    Writer *writers;
+    size_t count;
+} WriterGroup;
+
+static bool put(Writer *w, uint64_t off, const void *buf, size_t len);
+
+static bool put_group_at(WriterGroup *g, const uint64_t *dsts, uint64_t rel, const void *buf, size_t len) {
+    static const uint8_t zero[4096];
+    for (size_t i = 0; i < g->count; i++) {
+        if (dsts[i] == UINT64_MAX) continue;
+        Writer *w = &g->writers[i];
+        uint64_t dst = dsts[i] + rel;
+        if (dst < w->next) return false;
+        while (w->next < dst) {
+            size_t gap = dst - w->next < sizeof(zero) ? (size_t)(dst - w->next) : sizeof(zero);
+            if (!put(w, w->next, zero, gap)) return false;
+        }
+        if (!put(w, dst, buf, len)) return false;
+    }
+    return true;
+}
+
 static bool put(Writer *w, uint64_t off, const void *buf, size_t len) {
     if (off != w->next) return false;
     if (w->sha) fsha256_update(w->sha, buf, len);
@@ -1201,8 +1325,8 @@ enum { PUT_OK, PUT_READ, PUT_WRITE, PUT_DAMAGED, PUT_NOMEM, PUT_STOPPED };
 
 static int unpack_error(size_t r) { return zstd_memory(r) ? PUT_NOMEM : PUT_DAMAGED; }
 
-static int put_packed(Nup *n, const uint8_t *e, Writer *w, uint64_t dst, uint8_t *obuf, FastSha256 *h, Progress *pr,
-                      uint64_t copied, uint64_t total) {
+static int put_packed(Nup *n, const uint8_t *e, WriterGroup *g, const uint64_t *dsts, uint8_t *obuf, FastSha256 *h,
+                      Progress *pr, uint64_t copied, uint64_t total) {
     uint64_t size = rd64(e + 8), src = rd64(e + 16), stored = rd64(e + 24), in_at = 0, out_at = 0;
     if (!n->zin && !(n->zin = malloc(ZIN))) return PUT_NOMEM;
     ZSTD_DCtx_reset(n->dctx, ZSTD_reset_session_only);
@@ -1221,7 +1345,7 @@ static int put_packed(Nup *n, const uint8_t *e, Writer *w, uint64_t dst, uint8_t
         if (ZSTD_isError(r)) return unpack_error(r);
         if (out.pos) {
             fsha256_update(h, obuf, out.pos);
-            if (!put(w, dst + out_at, obuf, out.pos)) return PUT_WRITE;
+            if (!put_group_at(g, dsts, out_at, obuf, out.pos)) return PUT_WRITE;
             out_at += out.pos;
             if (!tick(pr, out.pos, "Copying the game data", copied + out_at, total)) return PUT_STOPPED;
         }
@@ -1229,8 +1353,8 @@ static int put_packed(Nup *n, const uint8_t *e, Writer *w, uint64_t dst, uint8_t
     return PUT_OK;
 }
 
-static int put_lz4b(Nup *n, const uint8_t *e, Writer *w, uint64_t dst, uint8_t *obuf, FastSha256 *h, Progress *pr,
-                    uint64_t copied, uint64_t total) {
+static int put_lz4b(Nup *n, const uint8_t *e, WriterGroup *g, const uint64_t *dsts, uint8_t *obuf, FastSha256 *h,
+                    Progress *pr, uint64_t copied, uint64_t total) {
     uint64_t size = rd64(e + 8), src = rd64(e + 16), stored = rd64(e + 24), blocks, out_at = 0, fill = 0;
     uint32_t shift;
     uint8_t head[LZ4B_HEAD];
@@ -1249,7 +1373,7 @@ static int put_lz4b(Nup *n, const uint8_t *e, Writer *w, uint64_t dst, uint8_t *
             fill += raw;
             if (fill + (1u << shift) <= CHUNK && i + 1 < blocks) continue;
             fsha256_update(h, obuf, (size_t)fill);
-            if (!put(w, dst + out_at, obuf, (size_t)fill)) r = PUT_WRITE;
+            if (!put_group_at(g, dsts, out_at, obuf, (size_t)fill)) r = PUT_WRITE;
             out_at += fill;
             if (r == PUT_OK && !tick(pr, fill, "Copying the game data", copied + out_at, total)) r = PUT_STOPPED;
             fill = 0;
@@ -1303,8 +1427,10 @@ static bool write_image(Nup *n, const Build *b, uint8_t *wbuf, uint8_t *rbuf, Wr
                 at += len;
                 if (!tick(pr, len, "Copying the game data", copied + at, b->data_size)) goto stopped;
             }
-            switch (codec == CODEC_ZSTD   ? put_packed(n, e, w, dst, rbuf, &h, pr, copied, b->data_size)
-                    : codec == CODEC_LZ4B ? put_lz4b(n, e, w, dst, rbuf, &h, pr, copied, b->data_size)
+            WriterGroup group = {w, 1};
+            uint64_t dsts[1] = {dst};
+            switch (codec == CODEC_ZSTD   ? put_packed(n, e, &group, dsts, rbuf, &h, pr, copied, b->data_size)
+                    : codec == CODEC_LZ4B ? put_lz4b(n, e, &group, dsts, rbuf, &h, pr, copied, b->data_size)
                                           : PUT_OK) {
             case PUT_OK: break;
             case PUT_READ: goto read_failed;
@@ -1338,10 +1464,10 @@ static bool write_image(Nup *n, const Build *b, uint8_t *wbuf, uint8_t *rbuf, Wr
 read_failed:
     return fail(err, errn, "The game data could not be read from the .nup; the file is cut short or damaged.");
 write_failed:
-    snprintf(err, errn, "Writing to the game data file failed (%s).", vfs_last_error());
+    snprintf(err, errn, "Writing to the SD card failed (%s).", vfs_last_error());
     return false;
 stopped:
-    return fail(err, errn, "已停止。");
+    return fail(err, errn, "Stopped.");
 nomem:
     return fail(err, errn, "Not enough memory to unpack the .nup's game data.");
 unpack_failed:
@@ -1371,8 +1497,227 @@ static int wb_sink(void *user, uint64_t off, const void *buf, size_t n) {
     return wb_write((Wb *)user, off, buf, n) ? 0 : -1;
 }
 
-bool nup_romfs(VfsRoot root, Nup *n, const NupTitle *t, const char *path, ProgressFn cb, RomfsResult *out, char *err,
-               size_t errn) {
+typedef struct {
+    const NupRomfsOutput *pub;
+    Build b;
+    Writer *w;
+} MultiOut;
+
+typedef struct {
+    MultiOut *out;
+    uint32_t index;
+    const uint8_t *e;
+} SourceRef;
+
+static int cmp_source_ref(const void *a, const void *b) {
+    const SourceRef *x = a, *y = b;
+    uint64_t xo = rd64(x->e + 16), yo = rd64(y->e + 16), xs = rd64(x->e + 8), ys = rd64(y->e + 8);
+    if (xo != yo) return xo < yo ? -1 : 1;
+    if (xs != ys) return xs < ys ? -1 : 1;
+    return x < y ? -1 : x > y;
+}
+
+static bool write_image_multi(Nup *n, MultiOut *outs, Writer *writers, size_t nouts, uint8_t *wbuf, uint8_t *rbuf,
+                              Progress *pr, char *err, size_t errn) {
+    size_t ref_count = 0, ref_cap = 0;
+    for (size_t i = 0; i < nouts; i++) ref_cap += outs[i].b.nu;
+    SourceRef *refs = malloc(ref_cap * sizeof(*refs));
+    if (!refs) return fail(err, errn, "Not enough memory for the combined RomFS plan.");
+    for (size_t i = 0; i < nouts; i++) {
+        for (uint32_t k = 0; k < outs[i].b.nu; k++) {
+            uint32_t index = outs[i].b.order[k];
+            refs[ref_count++] = (SourceRef){&outs[i], index, file_at(n, outs[i].b.file[index])};
+        }
+    }
+    qsort(refs, ref_count, sizeof(*refs), cmp_source_ref);
+    const uint8_t *bad = NULL;
+    for (size_t i = 0; i < nouts; i++)
+        if (!put(&writers[i], 0, outs[i].b.header, DATA_START)) {
+            free(refs);
+            snprintf(err, errn, "Writing the combined RomFS headers failed (%s).", vfs_last_error());
+            return false;
+        }
+    uint64_t copied = 0;
+    for (size_t first = 0; first < ref_count;) {
+        size_t last = first + 1;
+        const uint8_t *e = refs[first].e;
+        uint64_t off = rd64(e + 16), size = rd64(e + 8), stored = rd64(e + 24);
+        while (last < ref_count && rd64(refs[last].e + 16) == off && rd64(refs[last].e + 8) == size) last++;
+        for (size_t i = first + 1; i < last; i++)
+            if (memcmp(e + 0x20, refs[i].e + 0x20, 32)) {
+                free(refs);
+                return fail(err, errn, "The .nup's shared source entries have inconsistent hashes.");
+            }
+        uint64_t *dsts = malloc(nouts * sizeof(*dsts));
+        if (!dsts) { free(refs); return fail(err, errn, "Not enough memory for the combined RomFS output plan."); }
+        for (size_t i = 0; i < nouts; i++) dsts[i] = UINT64_MAX;
+        for (size_t k = first; k < last; k++) {
+            MultiOut *out = refs[k].out;
+            size_t index = 0;
+            for (size_t j = 0; j < nouts; j++) if (&outs[j] == out) { index = j; break; }
+            dsts[index] = DATA_START + out->b.file_off[refs[k].index];
+        }
+        uint8_t codec = e[0x40];
+        bool packed = codec != CODEC_RAW, big = size > CHUNK / 2 || (packed && stored > CHUNK);
+        if (codec == CODEC_ZSTD && !dctx_ready(n)) { free(dsts); bad = e; goto nomem_multi; }
+        FastSha256 h;
+        fsha256_init(&h);
+        if (!big) {
+            if (!rd(n, off, packed ? rbuf : wbuf, (size_t)(packed ? stored : size))) {
+                free(dsts); bad = e; goto read_failed_multi;
+            }
+            if (codec == CODEC_LZ4B && !lz4b_unpack(rbuf, stored, wbuf, size)) {
+                free(dsts); bad = e; goto unpack_failed_multi;
+            }
+            if (codec == CODEC_ZSTD) {
+                size_t got = ZSTD_decompressDCtx(n->dctx, wbuf, (size_t)size, rbuf, (size_t)stored);
+                if (ZSTD_isError(got) && unpack_error(got) == PUT_NOMEM) { free(dsts); bad = e; goto nomem_multi; }
+                if (ZSTD_isError(got) || got != size) { free(dsts); bad = e; goto unpack_failed_multi; }
+            }
+            fsha256_update(&h, wbuf, (size_t)size);
+            WriterGroup group = {writers, nouts};
+            if (!put_group_at(&group, dsts, 0, wbuf, (size_t)size)) { free(dsts); bad = e; goto write_failed_multi; }
+        } else {
+            WriterGroup group = {writers, nouts};
+            for (uint64_t at = 0; !packed && at < size;) {
+                size_t len = size - at < CHUNK ? (size_t)(size - at) : CHUNK;
+                if (!rd(n, off + at, rbuf, len)) { free(dsts); bad = e; goto read_failed_multi; }
+                fsha256_update(&h, rbuf, len);
+                if (!put_group_at(&group, dsts, at, rbuf, len)) { free(dsts); bad = e; goto write_failed_multi; }
+                at += len;
+                if (!tick(pr, len, "Copying the game data", copied + at, pr->total)) { free(dsts); bad = e; goto stopped_multi; }
+            }
+            int r = codec == CODEC_ZSTD ? put_packed(n, e, &group, dsts, rbuf, &h, pr, copied, pr->total)
+                                        : codec == CODEC_LZ4B ? put_lz4b(n, e, &group, dsts, rbuf, &h, pr, copied, pr->total)
+                                                              : PUT_OK;
+            if (r == PUT_READ) { free(dsts); bad = e; goto read_failed_multi; }
+            if (r == PUT_WRITE) { free(dsts); bad = e; goto write_failed_multi; }
+            if (r == PUT_DAMAGED) { free(dsts); bad = e; goto unpack_failed_multi; }
+            if (r == PUT_NOMEM) { free(dsts); bad = e; goto nomem_multi; }
+            if (r == PUT_STOPPED) { free(dsts); bad = e; goto stopped_multi; }
+        }
+        uint8_t digest[32];
+        fsha256_final(&h, digest);
+        if (memcmp(digest, e + 0x20, 32)) {
+            damaged(n, e, "in the .nup fails its checksum: the dump is damaged. Dump or download it again", err, errn);
+            free(dsts); free(refs); return false;
+        }
+        copied += stored;
+        free(dsts);
+        first = last;
+    }
+    static const uint8_t zero[4096];
+    for (size_t i = 0; i < nouts; i++) {
+        uint64_t data_end = DATA_START + outs[i].b.data_size;
+        if (writers[i].next > data_end) {
+            snprintf(err, errn, "The combined RomFS output overran its data area (output %zu: next=%llu end=%llu).", i,
+                     (unsigned long long)writers[i].next, (unsigned long long)data_end);
+            free(refs);
+            return false;
+        }
+        while (writers[i].next < data_end) {
+            size_t gap = data_end - writers[i].next < sizeof(zero) ? (size_t)(data_end - writers[i].next) : sizeof(zero);
+            if (!put(&writers[i], writers[i].next, zero, gap)) {
+                snprintf(err, errn, "Writing the combined RomFS data padding failed (%s).", vfs_last_error());
+                free(refs);
+                return false;
+            }
+        }
+        if (!put(&writers[i], data_end, outs[i].b.tail, outs[i].b.tail_size) ||
+            writers[i].next != outs[i].b.total) {
+            snprintf(err, errn, "The combined RomFS output has the wrong size (output %zu: next=%llu total=%llu).", i,
+                     (unsigned long long)writers[i].next, (unsigned long long)outs[i].b.total);
+            free(refs);
+            return false;
+        }
+    }
+    free(refs);
+    return true;
+
+nomem_multi:
+    free(refs);
+    return fail(err, errn, "Not enough memory.");
+read_failed_multi:
+    damaged(n, bad, "could not be read from the .nup", err, errn);
+    free(refs);
+    return false;
+unpack_failed_multi:
+    damaged(n, bad, "could not be decompressed: the dump is damaged. Dump or download it again", err, errn);
+    free(refs);
+    return false;
+write_failed_multi:
+    snprintf(err, errn, "Writing the combined RomFS output failed (%s).", vfs_last_error());
+    free(refs);
+    return false;
+stopped_multi:
+    snprintf(err, errn, "Stopped.");
+    free(refs);
+    return false;
+}
+
+bool nup_romfs_write_multi(Nup *n, const NupRomfsOutput *outputs, size_t output_count, NupCopyFn copy, void *user,
+                           char *err, size_t errn) {
+    if (!n || !outputs || !output_count) return fail(err, errn, "No RomFS outputs were supplied.");
+    MultiOut *outs = calloc(output_count, sizeof(*outs));
+    Writer *writers = calloc(output_count, sizeof(*writers));
+    if (!outs || !writers) {
+        free(outs); free(writers);
+        return fail(err, errn, "Not enough memory for the combined RomFS plan.");
+    }
+    bool ok = false;
+    FastSha256 *shas = calloc(output_count, sizeof(*shas));
+    if (!shas) {
+        free(outs); free(writers);
+        return fail(err, errn, "Not enough memory for the combined RomFS checksums.");
+    }
+    for (size_t i = 0; i < output_count; i++) {
+        outs[i].pub = &outputs[i];
+        outs[i].w = &writers[i];
+        if (outputs[i].sha256) fsha256_init(&shas[i]);
+        writers[i] = (Writer){outputs[i].write, outputs[i].user, outputs[i].to, 0, outputs[i].sha256 ? &shas[i] : NULL};
+        if (!build_plan(n, outputs[i].title, &outs[i].b, err, errn)) goto done;
+    }
+    uint8_t *wbuf = malloc(CHUNK), *rbuf = malloc(CHUNK);
+    if (!wbuf || !rbuf) {
+        free(wbuf); free(rbuf);
+        snprintf(err, errn, "Not enough memory.");
+        goto done;
+    }
+    uint64_t total = 0;
+    for (size_t i = 0; i < output_count; i++) total += outs[i].b.data_size;
+    Progress pr = {.copy = copy, .puser = user, .total = total};
+    ok = write_image_multi(n, outs, writers, output_count, wbuf, rbuf, &pr, err, errn);
+    if (ok)
+        for (size_t i = 0; i < output_count; i++)
+            if (outputs[i].sha256) fsha256_final(&shas[i], outputs[i].sha256);
+    free(wbuf); free(rbuf);
+done:
+    for (size_t i = 0; i < output_count; i++) build_free(&outs[i].b);
+    free(shas);
+    free(outs);
+    free(writers);
+    return ok;
+}
+
+typedef struct {
+    Wb *wb;
+    NupWriteFn extra;
+    void *extra_user;
+    bool extra_failed;
+} RomfsFanout;
+
+static int romfs_fanout_sink(void *user, uint64_t off, const void *buf, size_t n) {
+    RomfsFanout *f = user;
+    if (!wb_write(f->wb, off, buf, n)) return -1;
+    if (f->extra && f->extra(f->extra_user, off, buf, n)) {
+        f->extra_failed = true;
+        return -1;
+    }
+    return 0;
+}
+
+static bool nup_romfs_impl(VfsRoot root, Nup *n, const NupTitle *t, const char *path, NupWriteFn extra, void *extra_user,
+                           ProgressFn cb, RomfsResult *out, char *err, size_t errn) {
     memset(out, 0, sizeof(*out));
     const char *where = root == VFS_USB ? "U 盘" : "SD 卡";
     Build b;
@@ -1412,10 +1757,12 @@ bool nup_romfs(VfsRoot root, Nup *n, const NupTitle *t, const char *path, Progre
 
     FastSha256 whole;
     fsha256_init(&whole);
-    Writer w = {wb_sink, wb, 0, 0, &whole};
+    RomfsFanout fanout = {wb, extra, extra_user, false};
+    Writer w = {extra ? romfs_fanout_sink : wb_sink, extra ? (void *)&fanout : (void *)wb, 0, 0, &whole};
     uint64_t t0 = plat_ms();
     if (!write_image(n, &b, wbuf, rbuf, &w, &pr, err, errn)) {
-        if (wb_failed(wb)) snprintf(err, errn, "Writing to the %s failed (%s).", where, wb_error(wb));
+        if (fanout.extra_failed) snprintf(err, errn, "Writing the parallel HOME copy failed.");
+        else if (wb_failed(wb)) snprintf(err, errn, "Writing to the %s failed (%s).", where, wb_error(wb));
         goto done;
     }
     if (w.next != b.total) {
@@ -1462,4 +1809,14 @@ done:
     free(rbuf);
     build_free(&b);
     return ok;
+}
+
+bool nup_romfs(VfsRoot root, Nup *n, const NupTitle *t, const char *path, ProgressFn cb, RomfsResult *out, char *err,
+               size_t errn) {
+    return nup_romfs_impl(root, n, t, path, NULL, NULL, cb, out, err, errn);
+}
+
+bool nup_romfs_extra(Nup *n, const NupTitle *t, const char *path, NupWriteFn extra, void *extra_user, ProgressFn cb,
+                     RomfsResult *out, char *err, size_t errn) {
+    return nup_romfs_impl(VFS_SD, n, t, path, extra, extra_user, cb, out, err, errn);
 }

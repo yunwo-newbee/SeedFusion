@@ -16,8 +16,11 @@
 #include "model.h"
 #include "nsp.h"
 #include "nup.h"
+#include "nup_home.h"
 #include "nupkg.h"
+#include "overlay.h"
 #include "titleinfo.h"
+#include "update.h"
 #include "users.h"
 #include "util.h"
 #include "usbmsc.h"
@@ -51,10 +54,12 @@ static const Color SEL_RING[] = {HEX(0x35d6c8), HEX(0x42c8e8), HEX(0x5b9cff), HE
 enum { TAB_LIBRARY, TAB_CONVERT, TAB_HOME, TAB_SAVES, TAB_MODS, TAB_MTP, TAB_USB, TAB_COUNT };
 static const char *TAB_NAMES[TAB_COUNT] = {"游戏库", "转换", "主页", "存档", "模组", "MTP", "USB设备"};
 typedef enum { DLG_NONE, DLG_CONFIRM, DLG_MESSAGE, DLG_PROGRESS, DLG_CHOOSE, DLG_USERS, DLG_HOSTS, DLG_HOMESTYLE,
-               DLG_ICONS, DLG_HOME_PICK, DLG_HOME_ACTION, DLG_LINK, DLG_USB_TARGET, DLG_LANG, DLG_CHEATS } DlgKind;
+               DLG_ICONS, DLG_HOME_PICK, DLG_HOME_ACTION, DLG_LINK, DLG_USB_TARGET, DLG_LANG, DLG_CHEATS,
+               DLG_DLC_PICK, DLG_UPDATE } DlgKind;
+typedef struct { int game; uint64_t home; } DlcPlace;
 typedef enum {
     ACT_NONE, ACT_SWITCH, ACT_BACKUP, ACT_RESTORE, ACT_COMPAT, ACT_COMPAT_REVERT, ACT_DLC_ADD, ACT_DLC_REMOVE, ACT_CONVERT,
-    ACT_DELETE_DUMPS, ACT_SET_USER, ACT_ADD_HOST, ACT_MOVE, ACT_HOME_ADD, ACT_HOME_REMOVE, ACT_HOME_MOVE,
+    ACT_DELETE_DUMPS, ACT_SET_USER, ACT_ADD_HOST, ACT_REMOVE_HOST, ACT_MOVE, ACT_HOME_ADD, ACT_HOME_REMOVE, ACT_HOME_MOVE,
     ACT_HOME_CLEAN, ACT_HOME_DLC, ACT_HOME_UPDATE_PROMPT, ACT_HOME_RESTORE_LIST, ACT_HOME_REPAIR, ACT_MODS_APPLY,
     ACT_DELETE_GAME, ACT_ADOPT, ACT_LINK, ACT_USB_OUT, ACT_USB_IN, ACT_USB_PLAY
 } Action;
@@ -63,6 +68,7 @@ typedef enum {
 static Rect g_dlg_rect;
 static Rect g_tab_rects[TAB_COUNT];
 static Rect g_lang_rect;
+static Rect g_update_rect;
 static Rect g_btn_rects[32];
 static uint64_t g_btn_btns[32];
 static int g_btn_n;
@@ -93,6 +99,7 @@ typedef char PathText[320];
 #define RIGHT_X 710
 #define RIGHT_W 540
 #define INFO_H 38
+#define UPDATE_NOTES_LINES 13
 
 static struct {
     Library lib;
@@ -111,6 +118,10 @@ static struct {
     float prog;
     char prog_text[200];
     uint64_t prog_last;
+    UpdateInfo update;
+    int update_scroll;
+    char updated[32];
+    bool start_pick;
     char keys_path[48];
     const char *title_keys;
     bool auto_compat;
@@ -155,13 +166,18 @@ static struct {
     char lang_id[24];
     char lang_name[80];
     int *home_dlc, home_dlc_n;
+    DlcPlace *places;
+    int place_cap, place_n, place_sel, place_top;
     bool home_remove_prompt;
     HomeWhere home_where;
     bool home_where_ok[2];
     int64_t home_where_free[2];
     char home_where_why[2][200];
+    bool home_direct[2];
+    int64_t home_direct_bytes;
     bool home_ok[2];
     char home_why[2][400];
+    char home_what[2][400], home_free[2][48];
     HomeInstall home_info[2];
     bool vl_hidden;
     VfsEntry *icons;
@@ -204,6 +220,12 @@ static int text_h(int font, int w, const char *s) {
     int h = gfx_text_wrap(font, 0, 0, w, 0, 0, s);
     gfx_unclip();
     return h;
+}
+
+static int update_notes_h(void) {
+    int h = text_h(FONT_SMALL, 760 - 36 * 2 - 16, U.update.notes);
+    int most = UPDATE_NOTES_LINES * gfx_line_height(FONT_SMALL);
+    return h < most ? h : most;
 }
 
 static void text_center(int font, Rect r, Color c, const char *s) {
@@ -588,6 +610,16 @@ static void reload(void) {
 static void open_users(void);
 static void open_hosts(void);
 
+static void message(Color c, const char *title, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+
+static void start_pick(void) {
+    U.start_pick = false;
+    if (!U.lib.play_user_set) {
+        U.tab = TAB_SAVES;
+        open_users();
+    } else if (!U.lib.host_chosen) open_hosts();
+}
+
 void ui_init(void) {
     memset(&U, 0, sizeof(U));
     i18n_init();
@@ -597,10 +629,22 @@ void ui_init(void) {
      * the list from the start, not only after paging away and back. */
     lib_enter();
     U.auto_compat = true;
-    if (!U.lib.play_user_set) {
-        U.tab = TAB_SAVES;
-        open_users();
-    } else if (!U.lib.host_chosen) open_hosts();
+    char names[400] = "";
+    bool signature = false;
+    int dropped = lib_hosts_drop_gone(&U.lib, names, sizeof(names), &signature);
+    if (!dropped) {
+        start_pick();
+        return;
+    }
+    reload();
+    lib_enter();
+    U.start_pick = true;
+    if (dropped == 1)
+        message(C_ACCENT, "已移除宿主", "%s 已不在主机上，已从宿主列表移除。%s", names,
+                signature ? " 添加到主页仍可使用它的签名。" : "");
+    else
+        message(C_ACCENT, "已移除宿主", "以下游戏已不在主机上，已从宿主列表移除：%s。%s", names,
+                signature ? "\n\n添加到主页仍可使用它们的签名。" : "");
 }
 
 void ui_exit(void) {
@@ -610,9 +654,10 @@ void ui_exit(void) {
     img_free(&U.hs_preview);
     img_free(&U.hs_dump_preview);
     free(U.icons);
+    free(U.places);
+    update_free(&U.update);
 }
 
-static void message(Color c, const char *title, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 #include <stdarg.h>
 static void message(Color c, const char *title, const char *fmt, ...) {
     U.dlg = DLG_MESSAGE;
@@ -638,13 +683,19 @@ static void host_line(int i, char *out, size_t n) {
                           : h->edition == EDITION_ASK   ? "  \xe2\x80\xa2  从它启动一次 SeedSwap"
                           : h->edition == EDITION_STUCK ? "  \xe2\x80\xa2  该游戏不会启动"
                                                         : "";
-    snprintf(out, n, "%s%s%s%s", game, edition,
+    snprintf(out, n, "%s%s%s%s%s", game, lib_host_gone(h->id) ? "  \xe2\x80\xa2  不在主机上" : "", edition,
              !h->klfs ? (L->hs.klfs_on ? "  \\xe2\\x80\\xa2  需要更新的 kaiHEN" : "  \\xe2\\x80\\xa2  需要 kaiHEN 的 LayeredFS") : "",
              L->play_user_set && !h->user_save ? "  \\xe2\\x80\\xa2  游玩用户尚无存档" : "");
 }
 
 static bool home_code_only(const HomeInstall *h);
 static bool home_broken(const HomeInstall *h);
+static void home_add_direct(HomeWhere where);
+static void convert_dlc(const DlcPlace *p);
+static bool dlc_place_has(const DlcPlace *p, uint64_t dlc);
+static const char *dlc_place_name(const DlcPlace *p);
+static void update_ask(void);
+static void update_go(void);
 
 /* ZL 在库页：给选中的游戏挑一个「它以为自己在跑的语言」。第一项是「跟着主机
  * 走」，也就是以前的做法；其余告诉游戏这就是系统语言。中文那几个正是港版
@@ -718,6 +769,8 @@ static void draw_dialog(void) {
                : U.dlg == DLG_USB_TARGET ? 58 * 2 + 40
                : U.dlg == DLG_LANG ? 58 * 4 + 40
                : U.dlg == DLG_CHEATS ? 58 * (cheat_dlg_count() < HOST_ROWS ? cheat_dlg_count() : HOST_ROWS) + 40
+               : U.dlg == DLG_DLC_PICK ? 58 * (U.place_n < HOST_ROWS ? U.place_n : HOST_ROWS) + 40
+               : U.dlg == DLG_UPDATE ? update_notes_h() + 40
                : text_h(FONT_BODY, w - pad * 2, U.dlg_body);
     if (body_h > 400 && U.dlg != DLG_USERS && U.dlg != DLG_HOME_ACTION) body_h = 400;
     int h = pad + 44 + body_h + (U.dlg == DLG_PROGRESS ? 24 : 100);
@@ -873,6 +926,49 @@ static void draw_dialog(void) {
         hint(bx, by, "B", "取消");
         bx -= 28 + hint_w("A", "选择");
         hint(bx, by, "A", "选择");
+        return;
+    }
+    if (U.dlg == DLG_DLC_PICK) {
+        const NspInfo *n = &U.nsps[U.sel[TAB_CONVERT]];
+        gfx_text_ellipsis(FONT_SMALL, r.x + pad, y, w - pad * 2, C_DIM, n->name[0] ? n->name : n->file);
+        for (int k = 0; k < HOST_ROWS && U.place_top + k < U.place_n; k++) {
+            int i = U.place_top + k;
+            const DlcPlace *p = &U.places[i];
+            Rect row = {r.x + pad, y + 32 + 58 * k, w - pad * 2, 52};
+            char st[160];
+            uint64_t id = p->home ? p->home : U.lib.games[p->game].title_id;
+            card_row(row, i == U.place_sel, false);
+            snprintf(st, sizeof(st), "%s，%s%s", id >> 56 == 0x04 ? "Switch 2 版" : "Switch 1 版",
+                     p->home ? "已安装在主页" : "在库中",
+                     dlc_place_has(p, n->title_id) ? "，已有此 DLC" : "");
+            gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - 32, C_TEXT, dlc_place_name(p));
+            gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - 32, C_DIM, st);
+        }
+        bx -= hint_w("B", "取消");
+        hint(bx, by, "B", "取消");
+        bx -= 28 + hint_w("A", "选择");
+        hint(bx, by, "A", "选择");
+        return;
+    }
+    if (U.dlg == DLG_UPDATE) {
+        char size[32], have[200];
+        fmt_bytes(U.update.size, size, sizeof(size));
+        snprintf(have, sizeof(have), "当前版本 v%s（SeedSwap 核心 %s），下载大小 %s。", APP_VERSION, SEEDSWAP_VERSION, size);
+        gfx_text(FONT_SMALL, r.x + pad, y, C_DIM, have);
+        Rect box = {r.x + pad, y + 36, w - pad * 2 - 16, update_notes_h()};
+        int full = text_h(FONT_SMALL, box.w, U.update.notes), most = full > box.h ? full - box.h : 0;
+        if (U.update_scroll > most) U.update_scroll = most;
+        gfx_clip(box);
+        gfx_text_wrap(FONT_SMALL, box.x, box.y - U.update_scroll, box.w, 0, C_TEXT, U.update.notes);
+        gfx_unclip();
+        if (most > 0) {
+            int th = box.h * box.h / full, ty = box.y + (box.h - th) * U.update_scroll / most;
+            gfx_round((Rect){box.x + box.w + 8, ty, 4, th}, 2, C_SCROLL);
+        }
+        bx -= hint_w("B", "暂不");
+        hint(bx, by, "B", "暂不");
+        bx -= 28 + hint_w("A", "更新");
+        hint(bx, by, "A", "更新");
         return;
     }
     if (U.dlg == DLG_HOME_ACTION) {
@@ -1046,6 +1142,12 @@ static void draw_dialog(void) {
         scrollbar(host_area, U.host_top, U.host_row_count, HOST_ROWS);
         bx -= hint_w("B", "关闭");
         hint(bx, by, "B", "关闭");
+        if (U.host_row_count && !U.host_rows[U.host_sel].app) {
+            bx -= 28 + hint_w("X", "移除");
+            int xw = hint_w("X", "移除");
+            hit_add((Rect){bx - 10, by - 10, xw + 20, 44}, BTN_X);
+            hint(bx, by, "X", "移除");
+        }
         bx -= 28 + hint_w("A", "选择");
         hint(bx, by, "A", "选择");
         return;
@@ -1108,6 +1210,7 @@ static void draw_dialog(void) {
                        : U.act == ACT_SET_USER ? "选择"
                        : U.act == ACT_USB_OUT ? "传过去" : U.act == ACT_USB_IN ? "搬回来"
                        : U.act == ACT_USB_PLAY ? "准备"
+                       : U.act == ACT_REMOVE_HOST ? "移除"
                        : U.act == ACT_ADD_HOST ? "设置" : U.act == ACT_MOVE ? "移动"
                        : U.act == ACT_MODS_APPLY ? (mods_on(&U.mod_sets[U.act_arg])
                                                         ? (row_kaihen(U.act_arg) ? "拷贝" : "内置") : "移除")
@@ -1254,6 +1357,10 @@ static bool home_plan(HomeWhere w, HomeTarget *t) {
     memset(t, 0, sizeof(*t));
     t->where = w;
     t->store_languages = U.hs_store_languages;
+    if (U.home_direct[w]) {
+        t->files = HOME_FILES_LIBRARY;
+        return false;
+    }
     if (w == HOME_NAND) {
         t->files = nup ? HOME_FILES_LIBRARY : HOME_FILES_DUMP;
         return false;
@@ -1806,6 +1913,8 @@ static void run_action(void) {
             U.home_nup[0] = 0;
         } else if (home_plan(U.home_where, &t)) {
             home_add_ownhost(&t);
+        } else if (U.home_direct[U.home_where]) {
+            home_add_direct(U.home_where);
         } else {
             home_add_full(&t);
         }
@@ -1931,6 +2040,8 @@ static void run_action(void) {
                                  sizeof(err));
             reload();
             if (r < 0) message(C_BAD, "DLC 未添加", "%s\\n\\n%s 未被更改。", err, name);
+            else if (in.beside)
+                message(C_ACCENT, "DLC 已添加", "已将 %d 个 DLC 添加到主页上的 %s。下次启动游戏时生效。", r, name);
             else message(C_ACCENT, "DLC 已添加", "已安装 %d 个 DLC 到 %s。下次启动游戏时生效。", r,
                          name);
         }
@@ -2098,12 +2209,21 @@ static void run_action(void) {
         if (ok) {
             int hi = hosts_find(&L->hs, app.id);
             if (hi >= 0 && !L->hs.list[hi].npdm)
-                message(C_WARN, "已添加宿主", "%s 现在已是宿主，但无法从主机读取它的权限。若它在游戏卡上，请插卡；若已被归档，请重新下载。然后在宿主（-）中移除它并重新添加。", name);
+                message(C_WARN, "已添加宿主", "%s 现在已是宿主，但无法从主机读取它的权限。若它在游戏卡上，请插卡；若已被归档，请重新下载。然后关闭 SeedFusion 再重新打开。", name);
             else
                 message(C_ACCENT, "已添加宿主", "%s 现在已是宿主。若游玩用户在其中还没有存档，请先启动它一次。", name);
         } else {
             message(C_BAD, "未能设置", "%s", err);
         }
+        break;
+    }
+    case ACT_REMOVE_HOST: {
+        char name[64];
+        snprintf(name, sizeof(name), "%s", L->hs.list[U.act_arg].name);
+        bool ok = lib_host_forget(L, U.act_arg, err, sizeof(err));
+        reload();
+        if (ok) message(C_ACCENT, "已移除宿主", "%s 已不再是宿主。", name);
+        else message(C_BAD, "未能移除", "%s", err);
         break;
     }
     case ACT_MOVE: {
@@ -2187,6 +2307,16 @@ static void draw_header(void) {
     int x = 92 + gfx_text(FONT_HEAD, 92, ty, C_TEXT, "SeedFusion");
     gfx_text(FONT_SMALL, x + 12, ty + font_faces[FONT_HEAD].ascent - font_faces[FONT_SMALL].ascent, C_FAINT,
              "v" APP_VERSION);
+    {
+        int vw = gfx_text_width(FONT_SMALL, "v" APP_VERSION);
+        const char *ul = U.updated[0] ? "重启生效" : "检查更新";
+        int uw = gfx_text_width(FONT_SMALL, ul) + 26;
+        Rect ur = {x + 12 + vw + 24, cy - 18, uw, 36};
+        g_update_rect = ur;
+        gfx_round(ur, 12, C_PANEL2);
+        gfx_round_outline(ur, 12, 1, C_LINE);
+        text_center(FONT_SMALL, ur, U.updated[0] ? C_GOOD : C_DIM, ul);
+    }
     /* Top-right language switch: [中 | EN], tap to toggle, saved in config.ini. */
     {
         const int lw = 88, lh = 36;
@@ -2776,6 +2906,7 @@ static void open_hosts(void) {
     U.host_row_count = 0;
     free(U.apps);
     U.app_count = lib_host_candidates(L, &U.apps);
+    lib_console_refresh();
     if (grow(&U.host_rows, &U.host_row_cap, L->hs.count + (U.app_count > 0 ? U.app_count : 0), sizeof(HostRow))) {
         for (int i = 0; i < L->hs.count; i++) U.host_rows[U.host_row_count++] = (HostRow){false, i};
         for (int i = 0; i < U.app_count; i++) U.host_rows[U.host_row_count++] = (HostRow){true, i};
@@ -2798,6 +2929,20 @@ static void add_host_confirm(int app) {
     snprintf(U.dlg_title, sizeof(U.dlg_title), "将 %s 用作宿主吗？", a->name[0] ? a->name : hex);
     snprintf(U.dlg_body, sizeof(U.dlg_body), "在把游戏切进去之前，它仍以自身身份运行。无需重启。%s",
              a->edition ? " 它带有 Switch 2 版：启动它时按住 R，并从它里面打开一次 SeedSwap，这样 SeedSwap 才知道它能运行哪些游戏。" : "");
+}
+
+static void remove_host_confirm(void) {
+    if (!U.host_row_count || U.host_rows[U.host_sel].app) return;
+    int i = U.host_rows[U.host_sel].i;
+    const char *why = lib_host_forget_blocker(&U.lib, i);
+    if (why) { message(C_WARN, "无法移除", "%s", why); return; }
+    U.act = ACT_REMOVE_HOST;
+    U.act_arg = i;
+    U.dlg = DLG_CONFIRM;
+    U.dlg_color = C_WARN;
+    snprintf(U.dlg_title, sizeof(U.dlg_title), "移除这个宿主吗？");
+    snprintf(U.dlg_body, sizeof(U.dlg_body), "%s\n\n移除后，添加到主页将无法再使用它的签名。游戏本身、它的存档以及库中内容都会保留。\n\n只要游戏还在主机上，就可以重新添加；若它在游戏卡上，请先插卡。",
+             U.lib.hs.list[i].name);
 }
 
 static void hosts_choose(void) {
@@ -2941,12 +3086,33 @@ static int find_by_title(uint64_t tid) {
     return -1;
 }
 
-static int find_for_dlc(uint64_t dlc_base) {
-    int gi = find_by_title(dlc_base);
-    if (gi >= 0) return gi;
-    for (int i = 0; i < U.lib.count; i++)
-        if (U.lib.games[i].title_id && dlc_for_game(dlc_base, U.lib.games[i].title_id)) return i;
-    return -1;
+static bool dlc_place_has(const DlcPlace *p, uint64_t dlc) {
+    return p->home ? home_dlc_has(p->home, dlc) : lib_dlc_built_in(&U.lib.games[p->game], dlc);
+}
+
+static const char *dlc_place_name(const DlcPlace *p) {
+    int hi = p->home ? home_whole(p->home) : -1;
+    return p->home ? hi >= 0 ? U.home_installs[hi].name : "" : U.lib.games[p->game].name;
+}
+
+static void dlc_place_add(int game, uint64_t home) {
+    if (!grow(&U.places, &U.place_cap, U.place_n + 1, sizeof(DlcPlace))) return;
+    U.places[U.place_n++] = (DlcPlace){game, home};
+}
+
+static void dlc_places(const NspInfo *n) {
+    uint64_t base = n->title_id ? nsp_base_id(n->title_id) : 0;
+    U.place_n = 0;
+    for (int i = 0; base && i < U.lib.count; i++) {
+        const Game *g = &U.lib.games[i];
+        if (g->title_id && !g->unknown && (g->title_id == base || dlc_for_game(base, g->title_id))) dlc_place_add(i, 0);
+    }
+    for (int i = 0; base && i < U.home_count; i++) {
+        const HomeInstall *h = &U.home_installs[i];
+        if (!h->complete || !dlc_for_game(base, h->app_id) || home_code_only(h)) continue;
+        if (nup_is_name(n->path) && h->app_id >> 56 != 0x04) continue;
+        dlc_place_add(-1, h->app_id);
+    }
 }
 
 static const char *dump_kind(const NspInfo *n) {
@@ -3331,11 +3497,19 @@ static void draw_convert(void) {
         else snprintf(v, sizeof(v), "%s: %s", sz, n->err[0] ? n->err : "未读取");
         info_row(x, y, w, "包体", v, n->ok ? C_TEXT : C_BAD);
         y += INFO_H;
-        int gi = n->title_id ? (n->kind == NSP_DLC ? find_for_dlc(nsp_base_id(n->title_id))
-                                                   : find_by_title(nsp_base_id(n->title_id)))
-                             : -1;
+        int gi = n->title_id && n->kind != NSP_DLC ? find_by_title(nsp_base_id(n->title_id)) : -1;
         Color lc = gi >= 0 ? C_GOOD : C_DIM;
-        if (gi >= 0 && n->kind != NSP_DLC) {
+        if (n->kind == NSP_DLC) {
+            int has = 0;
+            dlc_places(n);
+            for (int i = 0; i < U.place_n; i++) has += dlc_place_has(&U.places[i], n->title_id);
+            lc = has ? C_GOOD : C_DIM;
+            if (!U.place_n) snprintf(v, sizeof(v), "其游戏不在库中");
+            else if (U.place_n == 1)
+                snprintf(v, sizeof(v), "%s: %s", dlc_place_name(&U.places[0]), has ? "已添加" : "尚未添加");
+            else if (has) snprintf(v, sizeof(v), "已添加到 %d / %d 个副本", has, U.place_n);
+            else snprintf(v, sizeof(v), "尚未添加（%d 个副本）", U.place_n);
+        } else if (gi >= 0) {
             const Game *lg = &U.lib.games[gi];
             const char *have = lg->version[0] ? lg->version : "版本未知";
             switch (lib_version_relation(lg, version_code_from_text(n->version))) {
@@ -3347,12 +3521,7 @@ static void draw_convert(void) {
                 break;
             default: snprintf(v, sizeof(v), "已在库中（%s）", have); break;
             }
-        } else if (gi >= 0) {
-            const Game *lg = &U.lib.games[gi];
-            bool in = lib_dlc_built_in(lg, n->title_id);
-            snprintf(v, sizeof(v), "%s: %s", lg->name, in ? "added" : "尚未添加");
         } else if (n->kind == NSP_BASE) snprintf(v, sizeof(v), "尚未在库中");
-        else if (n->kind == NSP_DLC && home_whole(nsp_base_id(n->title_id)) >= 0) snprintf(v, sizeof(v), "其游戏已在主页");
         else snprintf(v, sizeof(v), "其游戏不在库中");
         info_row(x, y, w, "库内状态", v, lc);
         y += INFO_H;
@@ -3590,6 +3759,48 @@ static bool https_progress(size_t bytes, size_t total, void *user) {
     return home_progress(total ? (float)bytes / (float)total : -1.0f, text);
 }
 
+static void update_ask(void) {
+    char err[400] = "";
+    if (U.updated[0]) {
+        message(C_ACCENT, "已更新", "SeedFusion %s 已写入 SD 卡，请关闭并重新打开 SeedFusion 后再使用。", U.updated);
+        return;
+    }
+    begin_progress("正在检查更新");
+    update_free(&U.update);
+    if (!update_check(&U.update, https_progress, "最新版本", err, sizeof(err))) {
+        app_log("update check: %s", err);
+        if (!strcmp(err, "Stopped.")) U.dlg = DLG_NONE;
+        else message(C_WARN, "无法检查更新", "%s", err);
+        return;
+    }
+    app_log("update check: newest is %s", U.update.version);
+    if (update_compare(U.update.version, APP_VERSION) <= 0) {
+        message(C_ACCENT, "没有更新", "当前已是最新版本 %s。", APP_VERSION);
+        return;
+    }
+    U.update_scroll = 0;
+    U.dlg = DLG_UPDATE;
+    U.dlg_color = C_ACCENT;
+    snprintf(U.dlg_title, sizeof(U.dlg_title), "更新到 SeedFusion %s？", U.update.version);
+}
+
+static void update_go(void) {
+    char err[600] = "", path[512];
+    update_path(path, sizeof(path));
+    begin_progress("正在更新 SeedFusion");
+    plat_keep_awake(true);
+    bool ok = update_install(&U.update, path, https_progress, "下载", home_progress, err, sizeof(err));
+    plat_keep_awake(false);
+    if (ok) {
+        snprintf(U.updated, sizeof(U.updated), "%s", U.update.version);
+        app_log("updated SD:%s from %s to %s", path, APP_VERSION, U.updated);
+        message(C_ACCENT, "已更新", "请关闭并重新打开 SeedFusion 后再使用 %s。\n\n旧版本会保留为 SD:%s.bak。", U.updated, path);
+    } else {
+        app_log("ERROR update to %s: %s", U.update.version, err);
+        message(C_BAD, "未能更新", "%s", err);
+    }
+}
+
 static void home_style_download(void) {
     char name[128] = "", store_name[128] = "", publisher[96] = "", nerr[200] = "", ierr[200] = "";
     bool only = U.hs_icon_only, get_name = !only && !U.hs_name_typed, got_name = false;
@@ -3713,6 +3924,15 @@ static void home_where_line(HomeWhere w, bool convert, char *out, size_t n) {
         return;
     }
     fmt_bytes(U.home_info[w].bytes, size, sizeof(size));
+    if (U.home_direct[w]) {
+        if (t.where == w && U.home_where_free[w] >= 0) {
+            char f[32];
+            fmt_bytes(U.home_where_free[w], f, sizeof(f));
+            snprintf(fr, sizeof(fr), " 剩余 %s。", f);
+        }
+        snprintf(out, n, "%s：整个游戏，%s，直接从 .nup 写入。%s", name, size, fr);
+        return;
+    }
     if (t.where == w && U.home_where_free[w] >= 0) {
         char f[32];
         fmt_bytes(U.home_where_free[w], f, sizeof(f));
@@ -3736,7 +3956,8 @@ static void home_add_text(void) {
     if (in->signer[0]) snprintf(signer, sizeof(signer), " 它以宿主 %s 的签名启动。", in->signer);
     home_where_line(HOME_SD, convert, sd, sizeof(sd));
     home_where_line(HOME_NAND, convert, nand, sizeof(nand));
-    snprintf(U.dlg_body, sizeof(U.dlg_body), "将以自带图标放到主页（%s）。仅在 kaiHEN 运行期间启动，并拥有独立存档。%s%s%s\\n\\n%s\\n%s\\n隐藏更新提示（Y）：%s。若非最新更新，可将其开启。", ver, signer, convert ? " 大型游戏加入库中需要一段时间。" : "",
+    bool direct = U.home_direct[HOME_SD] || U.home_direct[HOME_NAND];
+    snprintf(U.dlg_body, sizeof(U.dlg_body), "将以自带图标放到主页（%s）。仅在 kaiHEN 运行期间启动，并拥有独立存档。%s%s%s\\n\\n%s\\n%s\\n隐藏更新提示（Y）：%s。若非最新更新，可将其开启。", ver, signer, direct || convert ? " 大型游戏添加需要一段时间。" : "",
              U.home_ours ? "\\n\\nSeedSwap 此前已添加过，再次添加将覆盖原有内容。" : "", sd, nand,
              U.home_remove_prompt ? "on" : "off");
 }
@@ -3745,6 +3966,46 @@ static void home_where_probe(void) {
     for (int w = HOME_SD; w <= HOME_NAND; w++)
         U.home_where_ok[w] = home_where_ready((HomeWhere)w, &U.home_where_free[w], U.home_where_why[w],
                                               sizeof(U.home_where_why[w]));
+}
+
+static void home_direct_probe(void) {
+    char err[400];
+    memset(U.home_direct, 0, sizeof(U.home_direct));
+    U.home_direct_bytes = 0;
+    if (!U.home_nup[0] || !convert_plan(&U.lib, U.home_nup, NULL, U.keys_path, &U.plan, err, sizeof(err))) return;
+    uint64_t app = U.plan.app_id & ~0xFFFull;
+    if (!nup_home_can(&U.plan) || game_by_title(U.plan.app_id) >= 0 || hosts_find(&U.lib.hs, app) >= 0) return;
+    U.plan.direct = true;
+    if (convert_blocker(&U.lib, &U.plan, 0, false)) return;
+    U.home_direct_bytes = (int64_t)nup_home_bytes(&U.plan);
+    for (int w = HOME_SD; w <= HOME_NAND; w++)
+        U.home_direct[w] = U.home_where_ok[w] &&
+                           (U.home_where_free[w] < 0 || U.home_where_free[w] >= U.home_direct_bytes + HOME_SPARE);
+}
+
+static void home_add_direct(HomeWhere where) {
+    char err[400] = "", title[200], name[128], hidden[400] = "";
+    snprintf(name, sizeof(name), "%s", U.home.name);
+    snprintf(title, sizeof(title), "正在将 %s 添加到主页", name);
+    begin_progress(title);
+    plat_keep_awake(true);
+    NupHomeStyle style = {
+        .name = U.hs_name, .name_typed = U.hs_name_typed,
+        .publisher = U.hs_publisher, .icon = U.hs_icon, .icon_size = U.hs_icon_n,
+        .lookup_id = U.hs_id, .store_languages = U.hs_store_languages,
+    };
+    HomeInstall res;
+    bool ok = convert_plan(&U.lib, U.home_nup, NULL, U.keys_path, &U.plan, err, sizeof(err)) &&
+              nup_home_install(&U.lib, &U.plan, where, U.keys_path, &style, home_progress, &res, err, sizeof(err));
+    if (ok) hide_notice(&res, hidden, sizeof(hidden));
+    reload();
+    if (!ok) message(C_BAD, "未能添加", "%s", err);
+    else message(C_ACCENT, "已添加到主页",
+                 "%s 已在主菜单，全部内容位于 %s。%s\n\n它在该处拥有独立存档，与 SeedFusion 分开。%s",
+                 res.name, home_where_name(res.where), home_start_note(), hidden);
+    plat_keep_awake(false);
+    home_stub_drop();
+    U.home_nup[0] = 0;
 }
 
 static void home_choice_check(HomeWhere w, const NspInfo *dump) {
@@ -3759,7 +4020,10 @@ static void home_choice_check(HomeWhere w, const NspInfo *dump) {
         c.stub_package = true;
     }
     bool ok = home_check(U.home_base, home_update_path(), U.keys_path, &c, in, why, wn);
-    if (ok && t.files == HOME_FILES_LIBRARY) {
+    if (ok && U.home_direct[w]) {
+        in->bytes += U.home_direct_bytes;
+        in->files_sd = false;
+    } else if (ok && t.files == HOME_FILES_LIBRARY) {
         char exefs[SS_PATH_MAX + 80], romfs[SS_PATH_MAX + 80];
         int64_t files = dump->size;
         int gi = game_by_title(in->app_id);
@@ -3776,7 +4040,7 @@ static void home_choice_check(HomeWhere w, const NspInfo *dump) {
             ok = false;
         }
     }
-    if (ok && (own || t.files == HOME_FILES_LIBRARY)) {
+    if (ok && !U.home_direct[w] && (own || t.files == HOME_FILES_LIBRARY)) {
         const char *b = own ? home_nup_blocker(in->app_id)
                       : U.lib.journal_pending ? "上次切换未完成，请先查看 runlog。" : NULL;
         int gi = game_by_title(in->app_id);
@@ -3857,6 +4121,7 @@ static void home_offer_go(void) {
     snprintf(U.home_base, sizeof(U.home_base), "%s", base_path);
     snprintf(U.home_update, sizeof(U.home_update), "%s", update ? update->path : "");
     home_where_probe();
+    home_direct_probe();
     for (int w = HOME_SD; w <= HOME_NAND; w++) home_choice_check((HomeWhere)w, n);
     U.dlg = DLG_NONE;
     if (!U.home_ok[HOME_SD] && !U.home_ok[HOME_NAND]) {
@@ -3929,11 +4194,10 @@ static void home_dlc_find(void) {
             if (unread > 4) progress_cb((float)i / (float)U.nsp_count, n->file);
             nsp_inspect(n);
         }
-        bool base_ok = code_only ? dlc_for_game(nsp_base_id(n->title_id), h->app_id)
-                                 : nsp_base_id(n->title_id) == h->app_id;
+        bool base_ok = dlc_for_game(nsp_base_id(n->title_id), h->app_id);
         if (!n->ok || n->kind != NSP_DLC || !base_ok) continue;
         if (code_only ? !g || lib_dlc_built_in(g, n->title_id)
-                      : nup_is_name(n->path) || home_dlc_has(h->app_id, n->title_id))
+                      : (nup_is_name(n->path) && h->app_id >> 56 != 0x04) || home_dlc_has(h->app_id, n->title_id))
             continue;
         U.home_dlc[U.home_dlc_n++] = i;
     }
@@ -3982,7 +4246,10 @@ static void home_dlc_offer(void) {
         }
         char size[32];
         fmt_bytes(in.bytes, size, sizeof(size));
-        snprintf(U.dlg_body, sizeof(U.dlg_body), "随游戏安装 %d 个 DLC（%s）%s。从主页移除游戏时也会一并移除。%s%s", r, size, home_where_name(h->where), newer[0] ? "\\n\\n未包含：" : "", newer);
+        if (in.beside)
+            snprintf(U.dlg_body, sizeof(U.dlg_body), "将 %d 个 DLC（%s）添加到主页上的游戏。其文件放入 SD 卡上 kaiHEN 的目录。从主页移除游戏时也会一并移除。%s%s", r, size, newer[0] ? "\\n\\n未包含：" : "", newer);
+        else
+            snprintf(U.dlg_body, sizeof(U.dlg_body), "随游戏安装 %d 个 DLC（%s）%s。从主页移除游戏时也会一并移除。%s%s", r, size, home_where_name(h->where), newer[0] ? "\\n\\n未包含：" : "", newer);
     }
     U.act = ACT_HOME_DLC;
     U.dlg = DLG_CONFIRM;
@@ -4012,8 +4279,7 @@ static void home_clean_open(void) {
             int64_t v = version_code_from_text(n->version);
             take = v >= 0 && (uint64_t)v <= U.home.version;
         } else if (n->kind == NSP_DLC) {
-            take = home_dlc_has(app, n->title_id) ||
-                   (gi >= 0 && lib_dlc_built_in(&U.lib.games[gi], n->title_id));
+            take = code_only ? gi >= 0 && lib_dlc_built_in(&U.lib.games[gi], n->title_id) : home_dlc_has(app, n->title_id);
         }
         if (!take) continue;
         bool d = false;
@@ -4182,28 +4448,18 @@ static void draw_home(void) {
         gfx_text_wrap(FONT_BODY, x, y + 14, w, 4, C_BAD, "安装未完成。请先从主页移除，再重新添加。");
 }
 
-static void convert_activate(void) {
+static void convert_dlc(const DlcPlace *p) {
     NspInfo *n = &U.nsps[U.sel[TAB_CONVERT]];
-    if (!n->inspected) nsp_inspect(n);
-    if (n->kind != NSP_DLC) {
-        if (!n->ok) { message(C_BAD, "无法使用此文件", "%s: %s", n->file, n->err); return; }
-        convert_dumps(n);
-        return;
-    }
-    if (!n->inspected) nsp_inspect(n);
-    if (!n->ok) { message(C_BAD, "无法使用此文件", "%s: %s", n->file, n->err); return; }
-    int gi = n->title_id ? find_for_dlc(nsp_base_id(n->title_id)) : -1;
-    int hw = gi < 0 ? home_whole(nsp_base_id(n->title_id)) : -1;
-    if (hw >= 0) {
-        U.home = U.home_installs[hw];
+    int gi = p->game;
+    if (p->home) {
+        U.home = U.home_installs[home_whole(p->home)];
+        if (home_dlc_has(U.home.app_id, n->title_id)) {
+            message(C_INFO, "已添加", "%s 在主页上已有此 DLC。从主页移除游戏时也会一并移除。", U.home.name);
+            return;
+        }
         U.home_dlc_n = 0;
-        if (!nup_is_name(n->path) && !home_dlc_has(U.home.app_id, n->title_id)) U.home_dlc[U.home_dlc_n++] = U.sel[TAB_CONVERT];
+        U.home_dlc[U.home_dlc_n++] = U.sel[TAB_CONVERT];
         home_dlc_offer();
-        return;
-    }
-    if (gi < 0) {
-        message(C_WARN, "游戏不在库中", "请先将游戏（%016llX）加入库中。",
-                (unsigned long long)nsp_base_id(n->title_id));
         return;
     }
     Game *g = &U.lib.games[gi];
@@ -4249,6 +4505,33 @@ static void convert_activate(void) {
     if (g->host >= 0)
         snprintf(U.dlg_body + strlen(U.dlg_body), sizeof(U.dlg_body) - strlen(U.dlg_body),
                  "\\n\\n宿主游戏运行期间请勿操作。");
+}
+
+static void convert_activate(void) {
+    NspInfo *n = &U.nsps[U.sel[TAB_CONVERT]];
+    if (!n->inspected) nsp_inspect(n);
+    if (n->kind != NSP_DLC) {
+        if (!n->ok) { message(C_BAD, "无法使用此文件", "%s: %s", n->file, n->err); return; }
+        convert_dumps(n);
+        return;
+    }
+    if (!n->ok) { message(C_BAD, "无法使用此文件", "%s: %s", n->file, n->err); return; }
+    dlc_places(n);
+    if (!U.place_n) {
+        message(C_WARN, "游戏不在库中", "请先将游戏（%016llX）加入库中。",
+                (unsigned long long)nsp_base_id(n->title_id));
+        return;
+    }
+    if (U.place_n == 1) {
+        convert_dlc(&U.places[0]);
+        return;
+    }
+    U.place_sel = U.place_top = 0;
+    for (int i = U.place_n - 1; i >= 0; i--)
+        if (!dlc_place_has(&U.places[i], n->title_id)) U.place_sel = i;
+    U.dlg = DLG_DLC_PICK;
+    U.dlg_color = C_ACCENT;
+    snprintf(U.dlg_title, sizeof(U.dlg_title), "这个 DLC 属于哪个游戏？");
 }
 
 static void draw_saves(void) {
@@ -4331,9 +4614,15 @@ static void cheat_row(int game, int mod) {
     if (grow(&U.cheat_rows, &U.cheat_row_cap, U.cheat_row_count + 1, sizeof(ModRow))) U.cheat_rows[U.cheat_row_count++] = (ModRow){game, mod};
 }
 
-static int mod_view_count(void) { return U.mod_view ? U.cheat_row_count : U.mod_row_count; }
+static int mod_view_count(void) { return U.mod_view ? U.cheat_row_count + 1 : U.mod_row_count; }
 
-static const ModRow *mod_view_row(int i) { return U.mod_view ? &U.cheat_rows[i] : &U.mod_rows[i]; }
+static ModRow g_overlay_row = {-2, -2};
+static bool row_is_overlay(const ModRow *mr) { return mr && mr->game == -2; }
+
+static const ModRow *mod_view_row(int i) {
+    if (!U.mod_view) return &U.mod_rows[i];
+    return i == 0 ? &g_overlay_row : &U.cheat_rows[i - 1];
+}
 
 static void mods_switch_view(void) {
     U.mod_view = !U.mod_view;
@@ -4411,6 +4700,47 @@ static void mod_state(const ModSet *s, int k, const char **tag, Color *c, const 
     else { *tag = "关"; *c = C_FAINT; *line = NULL; }
 }
 
+static void draw_overlay_detail(Rect d) {
+    int x = d.x + 20, w = d.w - 40, y = d.y + 62;
+    y += gfx_text_wrap(FONT_TITLE, x, y, w, 2, C_TEXT, "游戏内实时金手指") + 2;
+    gfx_text_ellipsis(FONT_BODY, x, y, w, C_DIM, "libinject Hub · Cheat Engine");
+    y += gfx_line_height(FONT_BODY) + 12;
+    bool en = overlay_enabled();
+    Color c = en ? C_GOOD : C_FAINT;
+    pill(x, y, en ? "已开启" : "已关闭", tint(c, 45), c);
+    hit_add((Rect){x - 6, y - 6, 120, 44}, BTN_A);
+    y += 28 + 12;
+    char line[200];
+    if (en)
+        snprintf(line, sizeof(line), "%s", "通过宿主运行的 64 位游戏自动安装（次高空闲 subsdk 槽位），无需逐个游戏设置。");
+    else
+        snprintf(line, sizeof(line), "%s", "已关闭：宿主目录里的内置模块会移除，游戏内 Hub 热键不再出现。");
+    y += gfx_text_wrap(FONT_SMALL, x, y, w, 2, C_DIM, line) + 12;
+
+    uint32_t mask = overlay_current_hotkey_mask();
+    char combo[64];
+    overlay_format_combo(mask, combo, sizeof(combo));
+    gfx_text(FONT_BODY, x, y + 6, C_DIM, "组合键");
+    Rect box = {x + w - 160, y - 2, 160, 38};
+    gfx_round(box, 10, tint(C_ACCENT, 32));
+    text_center(FONT_BODY_BOLD, box, C_ACCENT, combo);
+    hit_add(box, BTN_X);
+    y += 48;
+    gfx_text(FONT_SMALL, x, y, C_DIM, "按 X 切换预设组合键（或点右侧框）：");
+    y += gfx_line_height(FONT_SMALL) + 4;
+    for (int i = 0; i < overlay_hotkey_count(); i++) {
+        bool cur = overlay_hotkey_mask(i) == mask;
+        char row[64];
+        snprintf(row, sizeof(row), "%s  %s", cur ? "●" : "○", overlay_hotkey_label(i));
+        gfx_text(FONT_SMALL, x + 6, y, cur ? C_ACCENT : C_DIM, row);
+        y += gfx_line_height(FONT_SMALL) + 2;
+    }
+    y += 6;
+    if (U.cheat_row_count == 0 && d.y + d.h - y > 56)
+        gfx_text_wrap(FONT_SMALL, x, y, w, 3, C_DIM,
+                      "静态金手指：把 .pchtxt / .ips / .ips32 放到 SD:/switch/seedswap/cheats/<标题 ID>/，放入后会出现在左侧列表。");
+}
+
 static void draw_mods(void) {
     Library *L = &U.lib;
     if (!U.mods_loaded) load_mods();
@@ -4430,8 +4760,10 @@ static void draw_mods(void) {
                      "将金手指文件（.pchtxt / .ips / .ips32）放入 SD:%s/<标题 ID>/ 下，按 A 开启或选择，按 X 写入游戏，重启游戏后生效；标题 ID 见游戏库页面。",
                      CHEATS_DIR);
             y += gfx_text_wrap(FONT_BODY, x, y, w, 5, C_DIM, where) + 18;
-            gfx_text_wrap(FONT_BODY, x, y, w, 4, C_DIM,
-                          "推荐使用 .pchtxt：文件名可自由取名，补丁里已写明 Build ID。.ips / .ips32 需以 Build ID 或模块名命名。");
+            y += gfx_text_wrap(FONT_BODY, x, y, w, 4, C_DIM,
+                               "推荐使用 .pchtxt：文件名可自由取名，补丁里已写明 Build ID。.ips / .ips32 需以 Build ID 或模块名命名。") + 18;
+            gfx_text_wrap(FONT_BODY, x, y, w, 4, C_GOOD,
+                          "游戏内实时金手指已内置：通过宿主运行时，游戏中按 L + ↓ 打开 Hub，选择 Cheat Engine 即可搜索和修改数值（64 位游戏通用）。");
         } else {
             gfx_text(FONT_TITLE, x, y, C_TEXT, "尚无模组");
             y += 56;
@@ -4449,9 +4781,27 @@ static void draw_mods(void) {
     list_rows(area, rowh, U.scroll[TAB_MODS], count, per, U.sel[TAB_MODS], 0);
     for (int k = 0; k < per && U.scroll[TAB_MODS] + k < count; k++) {
         const ModRow *mr = mod_view_row(U.scroll[TAB_MODS] + k);
+        Rect r = {area.x, area.y + k * rowh, area.w, rowh};
+        if (row_is_overlay(mr)) {
+            bool en = overlay_enabled();
+            Color c = en ? C_GOOD : C_FAINT;
+            Rect ic = {r.x + 14, r.y + 14, 48, 48};
+            gfx_round(ic, 12, tint(C_ACCENT, 46));
+            text_center(FONT_TITLE, ic, C_ACCENT, "CE");
+            const char *tag = en ? "开" : "关";
+            int tw = gfx_text_width(FONT_SMALL, tag) + 22, bx = r.x + r.w - 16 - tw;
+            pill(bx, r.y + 12, tag, tint(c, 45), c);
+            gfx_text_ellipsis(FONT_BODY, r.x + 78, r.y + 12, bx - (r.x + 78) - 10, C_TEXT, "游戏内实时金手指");
+            uint32_t mask = overlay_current_hotkey_mask();
+            char combo[64], sub[160];
+            overlay_format_combo(mask, combo, sizeof(combo));
+            snprintf(sub, sizeof(sub), "%s  ·  热键 %s", en ? "libinject Hub + Cheat Engine" : "已关闭",
+                     combo);
+            gfx_text_ellipsis(FONT_SMALL, r.x + 78, r.y + 44, r.w - 94, C_DIM, sub);
+            continue;
+        }
         const Game *g = row_game(mr->game);
         const ModSet *s = &U.mod_sets[mr->game];
-        Rect r = {area.x, area.y + k * rowh, area.w, rowh};
         game_icon(g, (Rect){r.x + 14, r.y + 14, 48, 48}, false);
         const char *tag, *line;
         Color c;
@@ -4474,6 +4824,10 @@ static void draw_mods(void) {
     panel(d);
     draw_mod_view_tabs(d.x + 20, d.y + 14);
     const ModRow *mr = mod_view_row(U.sel[TAB_MODS]);
+    if (row_is_overlay(mr)) {
+        draw_overlay_detail(d);
+        return;
+    }
     const Game *g = row_game(mr->game);
     const ModSet *s = &U.mod_sets[mr->game];
     const ModInfo *m = mr->mod >= 0 ? &s->mods[mr->mod] : NULL;
@@ -4584,6 +4938,14 @@ static void mods_toggle(void) {
     if (!count) return;
     if (U.sel[TAB_MODS] >= count) U.sel[TAB_MODS] = count - 1;
     const ModRow *mr = mod_view_row(U.sel[TAB_MODS]);
+    if (row_is_overlay(mr)) {
+        if (!overlay_set_enabled(!overlay_enabled())) {
+            message(C_BAD, "未更改", "无法写入 config.ini。");
+            return;
+        }
+        lib_overlay_refresh(&U.lib);
+        return;
+    }
     if (mr->mod < 0) return;
     ModSet *s = &U.mod_sets[mr->game];
     ModInfo *m = &s->mods[mr->mod];
@@ -4626,8 +4988,14 @@ static void mods_confirm(void) {
     int count = mod_view_count();
     if (!count) return;
     if (U.sel[TAB_MODS] >= count) U.sel[TAB_MODS] = count - 1;
+    const ModRow *mr = mod_view_row(U.sel[TAB_MODS]);
+    if (row_is_overlay(mr)) {
+        int next = (overlay_hotkey_index() + 1) % overlay_hotkey_count();
+        if (!overlay_set_hotkey_index(next)) message(C_BAD, "未更改", "无法写入组合键设置。");
+        return;
+    }
     Library *L = &U.lib;
-    int gi = mod_view_row(U.sel[TAB_MODS])->game;
+    int gi = mr->game;
     const Game *g = row_game(gi);
     const ModSet *s = &U.mod_sets[gi];
     const char *why = row_blocker(gi);
@@ -4728,11 +5096,11 @@ void ui_draw(void) {
         draw_home();
         const char *a = U.sel[TAB_HOME] >= U.home_count ? "添加到主页" : "选择";
         if (U.vl_hidden) {
-            Hint h[] = {{"A", a}, {"Y", "显示更新提示"}, {"LR", "翻页"}, {"+", "退出"}};
-            draw_footer(h, 4);
+            Hint h[] = {{"A", a}, {"Y", "显示更新提示"}, {"-", "检查更新"}, {"LR", "翻页"}, {"+", "退出"}};
+            draw_footer(h, 5);
         } else {
-            Hint h[] = {{"A", a}, {"LR", "翻页"}, {"+", "退出"}};
-            draw_footer(h, 3);
+            Hint h[] = {{"A", a}, {"-", "检查更新"}, {"LR", "翻页"}, {"+", "退出"}};
+            draw_footer(h, 4);
         }
         break;
     }
@@ -4746,6 +5114,12 @@ void ui_draw(void) {
         draw_mods();
         int count = mod_view_count();
         const ModRow *mr = count ? mod_view_row(U.sel[TAB_MODS]) : NULL;
+        if (row_is_overlay(mr)) {
+            Hint oh[] = {{"A", overlay_enabled() ? "关闭" : "开启"}, {"X", "切换热键"},
+                         {"ZR", "模组"}, {"Y", "刷新"}, {"LR", "翻页"}, {"+", "退出"}};
+            draw_footer(oh, 6);
+            break;
+        }
         bool on = mr && mr->mod >= 0 && U.mod_sets[mr->game].mods[mr->mod].on;
         bool sel_open = mr && mr->mod >= 0 && mods_cheat_toggleable(&U.mod_sets[mr->game].mods[mr->mod]);
         Hint h[] = {{"A", sel_open ? "选择" : on ? "关闭" : "开启"}, {"X", mr && row_kaihen(mr->game) ? "拷贝" : "内置"},
@@ -4926,6 +5300,11 @@ bool ui_handle_touch(int x, int y) {
         return true;
     }
 
+    if (hit_inside(g_update_rect, x, y)) {
+        update_ask();
+        return true;
+    }
+
     for (int i = 0; i < TAB_COUNT; i++) {
         if (hit_inside(g_tab_rects[i], x, y)) {
             if (i != U.tab) {
@@ -4987,7 +5366,10 @@ bool ui_input(uint64_t b) {
     if (U.tab == TAB_MTP && (b & BTN_B)) { ui_mtp_stop(); return true; }
     if (U.tab == TAB_MTP && U.dlg == DLG_NONE && (b & BTN_X)) { mtp_open_fm(); return true; }
     if (U.dlg == DLG_MESSAGE) {
-        if (b & (BTN_A | BTN_B)) U.dlg = DLG_NONE;
+        if (b & (BTN_A | BTN_B)) {
+            U.dlg = DLG_NONE;
+            if (U.start_pick) start_pick();
+        }
         return true;
     }
     if (U.dlg == DLG_CHOOSE) {
@@ -5059,6 +5441,27 @@ bool ui_input(uint64_t b) {
         if (U.host_sel < U.host_top) U.host_top = U.host_sel;
         if (U.host_sel >= U.host_top + HOST_ROWS) U.host_top = U.host_sel - HOST_ROWS + 1;
         if (b & BTN_A) hosts_choose();
+        else if (b & BTN_X) remove_host_confirm();
+        else if (b & BTN_B) U.dlg = DLG_NONE;
+        return true;
+    }
+    if (U.dlg == DLG_DLC_PICK) {
+        int dy = (b & BTN_DOWN ? 1 : 0) - (b & BTN_UP ? 1 : 0);
+        if (dy && U.place_n) U.place_sel = (U.place_sel + dy + U.place_n) % U.place_n;
+        if (U.place_sel < U.place_top) U.place_top = U.place_sel;
+        if (U.place_sel >= U.place_top + HOST_ROWS) U.place_top = U.place_sel - HOST_ROWS + 1;
+        if ((b & BTN_A) && U.place_n) {
+            DlcPlace p = U.places[U.place_sel];
+            U.dlg = DLG_NONE;
+            convert_dlc(&p);
+        } else if (b & BTN_B) U.dlg = DLG_NONE;
+        return true;
+    }
+    if (U.dlg == DLG_UPDATE) {
+        int dy = (b & BTN_DOWN ? 1 : 0) - (b & BTN_UP ? 1 : 0);
+        U.update_scroll += dy * 3 * gfx_line_height(FONT_SMALL);
+        if (U.update_scroll < 0) U.update_scroll = 0;
+        if (b & BTN_A) update_go();
         else if (b & BTN_B) U.dlg = DLG_NONE;
         return true;
     }
@@ -5187,7 +5590,7 @@ bool ui_input(uint64_t b) {
             U.home_remove_prompt = !U.home_remove_prompt;
             home_add_text();
         } else if (b & BTN_B) {
-            bool back = U.act == ACT_SET_USER, back_hosts = U.act == ACT_ADD_HOST;
+            bool back = U.act == ACT_SET_USER, back_hosts = U.act == ACT_ADD_HOST || U.act == ACT_REMOVE_HOST;
             int sel = U.host_sel, top = U.host_top;
             U.dlg = DLG_NONE;
             if (U.act == ACT_HOME_ADD) {
@@ -5281,6 +5684,7 @@ bool ui_input(uint64_t b) {
     if (U.tab == TAB_LIBRARY && (b & BTN_A)) library_activate();
     else if (U.tab == TAB_LIBRARY && (b & BTN_X)) library_compat();
     else if (U.tab == TAB_LIBRARY && (b & BTN_MINUS)) open_hosts();
+    else if (U.tab == TAB_HOME && (b & BTN_MINUS)) { update_ask(); return true; }
     if (U.tab == TAB_CONVERT && (b & BTN_A) && U.nsp_count) convert_activate();
     if (U.tab == TAB_HOME && (b & BTN_A)) home_choose();
     if (U.tab == TAB_HOME && (b & BTN_Y) && U.vl_hidden) {

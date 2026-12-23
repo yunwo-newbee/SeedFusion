@@ -961,6 +961,27 @@ int apps_list(AppEntry **out) {
     return n;
 }
 
+int apps_ids(uint64_t **out) {
+    *out = NULL;
+    if (R_FAILED(nsInitialize())) return -1;
+    NsApplicationRecord recs[32];
+    int n = 0, cap = 0;
+    bool ok = true;
+    for (s32 offset = 0; ok;) {
+        s32 got = 0;
+        ok = R_SUCCEEDED(nsListApplicationRecord(recs, 32, offset, &got)) && got >= 0 && got <= 32;
+        for (s32 i = 0; ok && i < got; i++)
+            if ((ok = grow(out, &cap, n + 1, sizeof(**out)))) (*out)[n++] = recs[i].application_id;
+        offset += got;
+        if (got < 32) break;
+    }
+    nsExit();
+    if (ok) return n;
+    free(*out);
+    *out = NULL;
+    return -1;
+}
+
 #define CMPTLDR_PROGRAM 0x0400000000000052ULL
 #define HEN_GET_LOADER_ROOT 23
 #define PATCHER_MAX (16u << 20)
@@ -1355,6 +1376,15 @@ int home_placeholder_create(const uint8_t content[16], uint8_t placeholder_out[1
     if (R_FAILED(rc)) return home_fail("create a placeholder", rc);
     memcpy(placeholder_out, &ph, 16);
     return 0;
+}
+
+int home_placeholder_has(const uint8_t placeholder[16]) {
+    NcmPlaceHolderId ph;
+    memcpy(&ph, placeholder, 16);
+    bool has = false;
+    Result rc = ncmContentStorageHasPlaceHolder(&g_home_cs, &has, &ph);
+    if (R_FAILED(rc)) { home_fail("check a placeholder", rc); return -1; }
+    return has ? 1 : 0;
 }
 
 int home_placeholder_write(const uint8_t placeholder[16], int64_t off, const void *buf, size_t n) {
@@ -1929,7 +1959,7 @@ static bool https_once(const char *host, const char *path, bool public_dns, NetB
     if (R_FAILED(rc)) {
         snprintf(err, errn, "A secure connection to %s failed (0x%x).", host, (unsigned)rc);
     } else {
-        char req[2048];
+        char req[4096];
         int rl = snprintf(req, sizeof(req),
                           "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: " TITLEINFO_USER_AGENT "\r\nAccept: "
                           TITLEINFO_ACCEPT "\r\nAccept-Language: " TITLEINFO_ACCEPT_LANGUAGE
@@ -2002,7 +2032,7 @@ bool plat_https_get(const char *url, uint8_t **out, size_t *n, size_t max, Https
     *n = 0;
     if (errn) err[0] = 0;
     if (!net_up(err, errn)) return false;
-    char cur[1100], host[256], path[1100];
+    char cur[2048], host[256], path[2048];
     snprintf(cur, sizeof(cur), "%s", url);
     for (int hop = 0; hop < 8; hop++) {
         if (!split_url(cur, host, sizeof(host), path, sizeof(path))) {
@@ -2031,7 +2061,7 @@ bool plat_https_get(const char *url, uint8_t **out, size_t *n, size_t max, Https
         const char *headers = strstr((char *)raw.p, "\r\n") + 2;
         uint8_t *body = (uint8_t *)hend + 4;
         size_t blen = raw.n - (size_t)(body - raw.p);
-        char val[1100];
+        char val[2048];
         if (status >= 300 && status < 400 && header_value(headers, "Location", val, sizeof(val))) {
             if (val[0] == '/' && val[1] == '/') snprintf(cur, sizeof(cur), "https:%s", val);
             else if (val[0] == '/') snprintf(cur, sizeof(cur), "https://%s%s", host, val);
@@ -2083,6 +2113,13 @@ bool plat_https_get(const char *url, uint8_t **out, size_t *n, size_t max, Https
     }
     snprintf(err, errn, "Too many redirects from %s.", url);
     return false;
+}
+
+extern int __system_argc;
+extern char **__system_argv;
+
+const char *plat_program_path(void) {
+    return __system_argc > 0 && __system_argv && __system_argv[0] ? __system_argv[0] : "";
 }
 
 bool plat_keyboard(const char *guide, const char *initial, char *out, size_t outn) {

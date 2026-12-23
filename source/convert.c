@@ -202,6 +202,9 @@ bool convert_plan(const Library *L, const char *base_path, const char *update_pa
             dumps_close(&d);
             return false;
         }
+        char e2[200];
+        if (!nup_exefs_image_capacity(d.nup, t, &c->code_image_size, e2, sizeof(e2))) c->code_image_size = 0;
+        plan->addons = nup_addon_count(d.nup);
         for (int i = 0; i < nup_addon_count(d.nup); i++) {
             uint64_t addon_size = 0;
             if (!nup_romfs_size(d.nup, nup_addon(d.nup, i), &addon_size, err, errn)) {
@@ -295,7 +298,7 @@ const char *convert_blocker(const Library *L, const ConvertPlan *plan, int progr
             return why;
         }
     }
-    uint64_t need = c->romfs_size * (c->romfs_packed ? 2 : 1) + STAGE_EXEFS_PAD + 64ull * 1024 * 1024;
+    uint64_t need = (plan->direct ? 0 : c->romfs_size * (c->romfs_packed ? 2 : 1)) + STAGE_EXEFS_PAD + 64ull * 1024 * 1024;
     const char *where = plan->dst == VFS_USB ? "U 盘" : "SD 卡";
     if (plan->dst == VFS_USB) {
         /* An older copy on the drive is deleted before the new one is written,
@@ -319,6 +322,18 @@ const char *convert_blocker(const Library *L, const ConvertPlan *plan, int progr
 }
 
 static ProgressFn g_cb;
+static NupWriteFn g_direct_write;
+static void *g_direct_user;
+static bool g_direct_mode;
+typedef struct { ProgressFn cb; } DirectCopyProgress;
+static bool direct_copy_progress(void *user, uint64_t done, uint64_t total) {
+    DirectCopyProgress *cp = user;
+    if (!cp->cb) return true;
+    char text[160];
+    snprintf(text, sizeof(text), "正在把游戏数据直接写入机身内存（%.2f / %.2f GB）",
+             (double)done / 1e9, (double)total / 1e9);
+    return cp->cb(total ? (float)((double)done / (double)total) : -1.0f, text);
+}
 static float g_from, g_to;
 static bool scaled(float frac, const char *text) {
     if (!g_cb) return true;
@@ -531,6 +546,7 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
     for (int i = 0; i < np; i++)
         if (progs[i].index == c->index) pi = i;
     const NupTitle *nt = d.nup ? nup_newest(d.nup) : NULL;
+    bool direct_romfs = g_direct_mode && d.nup && nup_addon_count(d.nup) == 0 && g_direct_write;
     char id[24], gdir[160], folder[160], path[300], part_romfs[300], part_exefs[300];
     snprintf(id, sizeof(id), "%016llx", (unsigned long long)c->program_id);
     const bool to_usb = g_dst == VFS_USB;
@@ -540,7 +556,15 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
     /* A copy already on the drive lives below /games and is known only by its
      * own game.ini, so the card library says nothing about it. */
     Game *old = !to_usb && lib >= 0 ? &L->games[lib] : NULL;
-    snprintf(folder, sizeof(folder), "%s", old && old->active ? lib_host(L)->dir : gdir);
+    /* Only update a running game's files in place when the host folder really
+     * holds that game. A stale active flag must never make a conversion
+     * overwrite another game's files in the host folder. */
+    bool host_holds = false;
+    if (old && old->active && lib_host_program(L) == c->program_id) host_holds = true;
+    if (old && old->active && !host_holds)
+        app_log("convert %s: host folder does not hold this game (exefs.nsp is %016llx); writing the update in %s",
+                id, (unsigned long long)lib_host_program(L), gdir);
+    snprintf(folder, sizeof(folder), "%s", host_holds ? lib_host(L)->dir : gdir);
     snprintf(part_romfs, sizeof(part_romfs), "%s/romfs.bin.part", gdir);
     snprintf(part_exefs, sizeof(part_exefs), "%s/exefs.nsp.part", gdir);
     bool new_dir = false, ok = false;
@@ -696,6 +720,11 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
         if (!strcmp(fixes[i].id, "md2-cache-storage")) own |= FIX_HOST_CACHE1 | FIX_HOST_CACHE2;
         if (!strcmp(fixes[i].id, "auto-startup-logo")) own |= FIX_HOST_LOGO;
     }
+    FixRecord version_fix;
+    if (fixes_version(sdk_mods, nsdk_mods, c->program_id, have_ctl ? ctl.display_version : "", &version_fix, &changed))
+        app_log("convert %s: the game gets its own version number (%s)", id, version_fix.note);
+    else
+        app_log("convert %s: version number left to the host: %s", id, version_fix.reason);
     FixRecord host_fix[3];
     int nhost = fixes_host_sdk(c->program_id, sdk_mods, nsdk_mods, own, host_fix, 3, &changed);
     changed &= nmods < 32 ? (1u << nmods) - 1 : ~0u;
@@ -830,7 +859,22 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
     }
     RomfsResult rr;
     phase(cb, 0.02f, 0.97f);
-    if (d.nup) {
+    if (direct_romfs) {
+        uint64_t t0 = plat_ms();
+        DirectCopyProgress cp = {scaled};
+        memset(&rr, 0, sizeof(rr));
+        if (!nup_romfs_write(d.nup, nt, g_direct_write, g_direct_user, 0, rr.sha256, direct_copy_progress, &cp,
+                             err, errn))
+            goto done;
+        rr.size = c->romfs_size;
+        rr.patched = nt->update;
+        rr.sha_known = true;
+        rr.ms = plat_ms() - t0;
+        rr.from_patch = nt->update ? rr.size : 0;
+        rr.from_base = nt->update ? 0 : rr.size;
+        app_log("convert %s: the %llu-byte RomFS image was written straight into HOME; no library copy written", id,
+                (unsigned long long)rr.size);
+    } else if (d.nup) {
         if (!nup_romfs(g_dst, d.nup, nt, part_romfs, scaled, &rr, err, errn)) goto done;
         app_log("convert %s: romfs.bin %llu bytes from the .nup's %s tree, every file checked", id,
                 (unsigned long long)rr.size, nt->update ? "update" : "本体");
@@ -869,8 +913,10 @@ bool convert_run(Library *L, const ConvertPlan *plan, int program, bool allow_ol
     snprintf(path, sizeof(path), "%s/game.ini", gdir);
     old_ini = read_text(g_dst, path, GAME_INI_MAX);
     if (old_ini) old_dlc = ini_dup(old_ini, "dlc");
-    snprintf(path, sizeof(path), "%s/romfs.bin", folder);
-    if (!replace_file(part_romfs, path, err, errn)) goto done;
+    if (!direct_romfs) {
+        snprintf(path, sizeof(path), "%s/romfs.bin", folder);
+        if (!replace_file(part_romfs, path, err, errn)) goto done;
+    }
     snprintf(path, sizeof(path), "%s/exefs.nsp", folder);
     if (!replace_file(part_exefs, path, err, errn)) goto done;
     for (size_t k = 0; k < sizeof(OLD_RECORDS) / sizeof(OLD_RECORDS[0]); k++) {
@@ -1064,5 +1110,20 @@ done:
     if (base.pkg) nca_close(&base);
     dumps_close(&d);
     phase(NULL, 0, 1);
+    return ok;
+}
+
+bool convert_run_direct(Library *L, const ConvertPlan *plan, int program, const char *keys_path, NupWriteFn write,
+                        void *user, ProgressFn cb, ConvertResult *res, char *err, size_t errn) {
+    VfsRoot old = g_dst;
+    g_direct_write = write;
+    g_direct_user = user;
+    g_direct_mode = true;
+    g_dst = VFS_SD;
+    bool ok = convert_run(L, plan, program, false, keys_path, cb, res, err, errn);
+    g_dst = old;
+    g_direct_mode = false;
+    g_direct_write = NULL;
+    g_direct_user = NULL;
     return ok;
 }

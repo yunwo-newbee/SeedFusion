@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "home.h"
+#include "aoc.h"
+#include "dlc_game.h"
+#include "home_prebuild.h"
 #include "wb.h"
 #include "sigcmd.h"
 
@@ -539,6 +542,9 @@ static bool parse_install(const char *text, HomeInstall *out) {
         uint8_t k[16];
         if (!strncmp(l, "key=", 4) && unhex(l + 4, k, 16) && k[12] == META_AOC) out->dlc++;
     }
+    char dir[64];
+    klfs_dir(out->app_id, dir, sizeof(dir));
+    out->dlc += dlc_beside_count(dir);
     return out->app_id != 0;
 }
 
@@ -1008,6 +1014,7 @@ static bool undo(uint64_t app, const char *text, bool record, char *err, size_t 
     char sdir[64];
     klfs_dir(app, sdir, sizeof(sdir));
     stand_clear(sdir, "home");
+    dlc_beside_clear(sdir, app);
     char dir[SS_PATH_MAX + 32];
     kept_dir(app, dir, sizeof(dir));
     if (vfs_stat(VFS_SD, dir, NULL, NULL) == 0 && vfs_rmtree(VFS_SD, dir))
@@ -2294,16 +2301,20 @@ static bool program_rebuild(Job *j, int index, Nca *n, uint8_t h[0xc00], const D
         goto out;
     free(dump);
     dump = NULL;
-    if (!nupkg_pfs_head(code, code_n, fs, &head, &head_n, &code_sec)) {
-        snprintf(err, errn, "Not enough memory.");
-        goto out;
-    }
+    HomePrebuild *pb = j->t.files == HOME_FILES_LIBRARY ? j->t.prebuild : NULL;
+    bool pb_candidate = pb && home_prebuild_ready(pb) && home_prebuild_content_id(pb) &&
+                        !memcmp(home_prebuild_content_id(pb), it->id, 16);
     if (j->t.files == HOME_FILES_LIBRARY) {
-        if (!(src.f = vfs_open(VFS_SD, j->t.romfs, false))) {
-            snprintf(err, errn, "The game's files in the library (%s) can't be opened (%s).", j->t.romfs, vfs_last_error());
-            goto out;
+        if (pb_candidate) {
+            romfs = home_prebuild_romfs_size(pb);
+        } else {
+            if (!(src.f = vfs_open(VFS_SD, j->t.romfs, false))) {
+                snprintf(err, errn, "The game's files in the library (%s) can't be opened (%s).", j->t.romfs,
+                         vfs_last_error());
+                goto out;
+            }
+            romfs = (uint64_t)vfs_size(src.f);
         }
-        romfs = (uint64_t)vfs_size(src.f);
     } else {
         if (!(tiny = nupkg_small_romfs(&note, 1, &tiny_n))) {
             snprintf(err, errn, "Not enough memory.");
@@ -2312,31 +2323,90 @@ static bool program_rebuild(Job *j, int index, Nca *n, uint8_t h[0xc00], const D
         src.mem = tiny;
         romfs = tiny_n;
     }
+    bool use_pb = pb_candidate && home_prebuild_romfs_size(pb) == romfs;
+    if (pb && !use_pb)
+        app_log("HOME: %s: the prewritten data is not usable (ready=%d size=%llu/%llu)",
+                n->e->name, home_prebuild_ready(pb), (unsigned long long)home_prebuild_romfs_size(pb),
+                (unsigned long long)romfs);
+    if (use_pb) {
+        uint64_t capacity = home_prebuild_code_image_size(pb);
+        if (!capacity || code_n > capacity) {
+            app_log("HOME: %s: the prewritten data is not usable (code %zu/%llu bytes)",
+                    n->e->name, code_n, (unsigned long long)capacity);
+            use_pb = false;
+        } else if (code_n < capacity) {
+            uint8_t *grown = realloc(code, (size_t)capacity);
+            if (!grown) {
+                app_log("HOME: %s: the prewritten data is not usable (not enough memory to pad the code image)",
+                        n->e->name);
+                use_pb = false;
+            } else {
+                memset(grown + code_n, 0, (size_t)capacity - code_n);
+                code = grown;
+                code_n = (size_t)capacity;
+            }
+        }
+    }
+    if (!nupkg_pfs_head(code, code_n, fs, &head, &head_n, &code_sec)) {
+        snprintf(err, errn, "Not enough memory.");
+        goto out;
+    }
     NupkgTree tr;
     nupkg_tree(romfs, &tr);
-    const uint64_t code_at = 0xc00, romfs_at = code_at + code_sec, total = romfs_at + tr.total;
+    uint64_t romfs_at = 0xc00 + code_sec;
+    uint64_t code_at = 0xc00;
+    const uint64_t total = 0xc00 + tr.total + code_sec;
+    if (use_pb && (home_prebuild_romfs_at(pb) != romfs_at || home_prebuild_allocated_size(pb) != total)) {
+        app_log("HOME: %s: the prewritten data is not usable (layout %llu/%llu, size %llu/%llu)",
+                n->e->name, (unsigned long long)home_prebuild_romfs_at(pb), (unsigned long long)romfs_at,
+                (unsigned long long)home_prebuild_allocated_size(pb), (unsigned long long)total);
+        use_pb = false;
+    }
+    if (pb && !use_pb) {
+        snprintf(err, errn, "The prewritten HOME data is not usable; the install was stopped rather than using more storage.");
+        goto out;
+    }
+    if (!use_pb && j->t.files == HOME_FILES_LIBRARY && !src.f) {
+        if (!(src.f = vfs_open(VFS_SD, j->t.romfs, false))) {
+            snprintf(err, errn, "The prewritten HOME data is not usable, and the game's files in the library (%s) can't "
+                     "be opened (%s).", j->t.romfs, vfs_last_error());
+            goto out;
+        }
+        if ((uint64_t)vfs_size(src.f) != romfs) {
+            snprintf(err, errn, "The prewritten HOME data is not usable, and the game's library copy has a different size.");
+            goto out;
+        }
+    }
     memcpy(h + 0x200, "NCA3", 4);
     memset(h + 0x230, 0, 16);
     memset(h + 0x240, 0, 0xc0);
     memset(h + 0x400, 0, 0x800);
     wr64(h + 0x208, total);
     wr32(h + 0x240, (uint32_t)(code_at / 0x200));
-    wr32(h + 0x244, (uint32_t)(romfs_at / 0x200));
+    wr32(h + 0x244, (uint32_t)((code_at + code_sec) / 0x200));
     wr32(h + 0x250, (uint32_t)(romfs_at / 0x200));
-    wr32(h + 0x254, (uint32_t)(total / 0x200));
+    wr32(h + 0x254, (uint32_t)((romfs_at + tr.total) / 0x200));
     memcpy(h + 0x400, fs, 0x200);
-    for (int i = 0; i < NUPKG_IVFC_LEVELS - 1; i++) {
-        size_t padded = (size_t)((tr.size[i] + NUPKG_IVFC_BLOCK - 1) / NUPKG_IVFC_BLOCK * NUPKG_IVFC_BLOCK);
-        if (!(lv[i] = calloc(1, padded))) {
-            snprintf(err, errn, "Not enough memory for the game's hash table.");
-            goto out;
+    if (!use_pb) {
+        for (int i = 0; i < NUPKG_IVFC_LEVELS - 1; i++) {
+            size_t padded = (size_t)((tr.size[i] + NUPKG_IVFC_BLOCK - 1) / NUPKG_IVFC_BLOCK * NUPKG_IVFC_BLOCK);
+            if (!(lv[i] = calloc(1, padded))) {
+                snprintf(err, errn, "Not enough memory for the game's hash table.");
+                goto out;
+            }
         }
     }
-    if (home_placeholder_create(it->id, ph, (int64_t)total)) {
-        snprintf(err, errn, "No room for the game data could be made (%s).", home_last_error());
-        goto out;
+    if (use_pb) {
+        memcpy(ph, home_prebuild_placeholder(pb), 16);
+        placed = true;
     }
-    placed = true;
+    if (!use_pb) {
+        if (home_placeholder_create(it->id, ph, (int64_t)total)) {
+            snprintf(err, errn, "No room for the game data could be made (%s).", home_last_error());
+            goto out;
+        }
+        placed = true;
+    }
     if (!(w = wb_start(ph_write, ph, home_last_error, CHUNK))) {
         snprintf(err, errn, "Not enough memory.");
         goto out;
@@ -2352,40 +2422,47 @@ static bool program_rebuild(Job *j, int index, Nca *n, uint8_t h[0xc00], const D
     code = NULL;
     free(head);
     head = NULL;
-    for (uint64_t pos = 0; ok && pos < romfs;) {
-        size_t k = romfs - pos < CHUNK ? (size_t)(romfs - pos) : CHUNK, got = 0;
-        size_t kp = (k + NUPKG_IVFC_BLOCK - 1) / NUPKG_IVFC_BLOCK * NUPKG_IVFC_BLOCK;
-        uint8_t *buf = wb_buf(w);
-        if (src.mem) memcpy(buf, src.mem + pos, k);
-        else if (vfs_read(src.f, (int64_t)pos, buf, k, &got) || got != k) {
-            snprintf(err, errn, "The game's files in the library could not be read (%s).", vfs_last_error());
-            ok = false;
-            break;
+    if (use_pb) {
+        *done += (int64_t)romfs;
+        memcpy(master, home_prebuild_master(pb), 32);
+        if (cb) cb(j->info.bytes ? (float)((double)*done / (double)j->info.bytes) : -1.0f,
+                   "Finishing the prewritten HOME data");
+    } else {
+        for (uint64_t pos = 0; ok && pos < romfs;) {
+            size_t k = romfs - pos < CHUNK ? (size_t)(romfs - pos) : CHUNK, got = 0;
+            size_t kp = (k + NUPKG_IVFC_BLOCK - 1) / NUPKG_IVFC_BLOCK * NUPKG_IVFC_BLOCK;
+            uint8_t *buf = wb_buf(w);
+            if (src.mem) memcpy(buf, src.mem + pos, k);
+            else if (vfs_read(src.f, (int64_t)pos, buf, k, &got) || got != k) {
+                snprintf(err, errn, "The game's files in the library could not be read (%s).", vfs_last_error());
+                ok = false;
+                break;
+            }
+            memset(buf + k, 0, kp - k);
+            for (size_t b = 0; b < kp; b += NUPKG_IVFC_BLOCK)
+                fsha256(buf + b, NUPKG_IVFC_BLOCK, lv[NUPKG_IVFC_LEVELS - 2] + (pos + b) / NUPKG_IVFC_BLOCK * 32);
+            if (!wb_put(w, romfs_at + tr.off[NUPKG_IVFC_LEVELS - 1] + pos, kp)) {
+                snprintf(err, errn, "Writing the game data failed (%s).", wb_error(w));
+                ok = false;
+                break;
+            }
+            pos += k;
+            *done += (int64_t)k;
+            if (cb && !cb(j->info.bytes ? (float)((double)*done / (double)j->info.bytes) : -1.0f, text)) {
+                *stopped = true;
+                snprintf(err, errn, "已停止。");
+                ok = false;
+            }
         }
-        memset(buf + k, 0, kp - k);
-        for (size_t b = 0; b < kp; b += NUPKG_IVFC_BLOCK)
-            fsha256(buf + b, NUPKG_IVFC_BLOCK, lv[NUPKG_IVFC_LEVELS - 2] + (pos + b) / NUPKG_IVFC_BLOCK * 32);
-        if (!wb_put(w, romfs_at + tr.off[NUPKG_IVFC_LEVELS - 1] + pos, kp)) {
-            snprintf(err, errn, "Writing the game data failed (%s).", wb_error(w));
-            ok = false;
-            break;
-        }
-        pos += k;
-        *done += (int64_t)k;
-        if (cb && !cb(j->info.bytes ? (float)((double)*done / (double)j->info.bytes) : -1.0f, text)) {
-            *stopped = true;
-            snprintf(err, errn, "已停止。");
-            ok = false;
-        }
+        for (int i = NUPKG_IVFC_LEVELS - 2; ok && i > 0; i--)
+            for (uint64_t o = 0; o < tr.size[i]; o += NUPKG_IVFC_BLOCK)
+                fsha256(lv[i] + o, NUPKG_IVFC_BLOCK, lv[i - 1] + o / NUPKG_IVFC_BLOCK * 32);
+        for (int i = 0; ok && i < NUPKG_IVFC_LEVELS - 1; i++)
+            ok = wb_write(w, romfs_at + tr.off[i], lv[i], (size_t)((tr.size[i] + NUPKG_IVFC_BLOCK - 1) /
+                                                                   NUPKG_IVFC_BLOCK * NUPKG_IVFC_BLOCK));
+        if (ok) fsha256(lv[0], NUPKG_IVFC_BLOCK, master);
     }
-    for (int i = NUPKG_IVFC_LEVELS - 2; ok && i > 0; i--)
-        for (uint64_t o = 0; o < tr.size[i]; o += NUPKG_IVFC_BLOCK)
-            fsha256(lv[i] + o, NUPKG_IVFC_BLOCK, lv[i - 1] + o / NUPKG_IVFC_BLOCK * 32);
-    for (int i = 0; ok && i < NUPKG_IVFC_LEVELS - 1; i++)
-        ok = wb_write(w, romfs_at + tr.off[i], lv[i], (size_t)((tr.size[i] + NUPKG_IVFC_BLOCK - 1) / NUPKG_IVFC_BLOCK *
-                                                               NUPKG_IVFC_BLOCK));
     if (ok) {
-        fsha256(lv[0], NUPKG_IVFC_BLOCK, master);
         nupkg_tree_fs(&tr, master, h + 0x600);
         fsha256(h + 0x400, 0x200, h + 0x280);
         fsha256(h + 0x600, 0x200, h + 0x2a0);
@@ -2399,9 +2476,10 @@ static bool program_rebuild(Job *j, int index, Nca *n, uint8_t h[0xc00], const D
     }
     if (ok) {
         uint64_t ms = plat_ms() - t0;
-        app_log("HOME: %s made again %s: code %zu bytes, files %llu bytes, %llu bytes in %.1f s", n->e->name,
-                j->t.files == HOME_FILES_LIBRARY ? "from the library copy" : "with its code only", code_n,
-                (unsigned long long)romfs, (unsigned long long)total, (double)ms / 1000);
+        app_log("HOME: %s made again %s%s: code %zu bytes, files %llu bytes, %llu bytes in %.1f s", n->e->name,
+                j->t.files == HOME_FILES_LIBRARY ? "from the library copy" : "with its code only",
+                use_pb ? " with prewritten data" : "", code_n, (unsigned long long)romfs, (unsigned long long)total,
+                (double)ms / 1000);
         it->size = total;
     }
 out:
@@ -2798,8 +2876,10 @@ static bool job_target(Job *j, const HomeTarget *t, char *err, size_t errn) {
     uint64_t files = 0x10000, extra = 0;
     if (t->files == HOME_FILES_LIBRARY) {
         int64_t rs = -1, es = -1;
-        if (!t->exefs || !t->romfs || vfs_stat(VFS_SD, t->romfs, NULL, &rs) || vfs_stat(VFS_SD, t->exefs, NULL, &es) ||
-            rs <= 0) {
+        bool prebuilt = home_prebuild_ready(t->prebuild);
+        if (prebuilt) rs = (int64_t)home_prebuild_romfs_size(t->prebuild);
+        bool romfs_ok = prebuilt || (t->romfs && vfs_stat(VFS_SD, t->romfs, NULL, &rs) == 0);
+        if (!t->exefs || !t->romfs || !romfs_ok || vfs_stat(VFS_SD, t->exefs, NULL, &es) || rs <= 0) {
             snprintf(err, errn, "The game's library copy can't be read (%s).", t->romfs ? t->romfs : "no files given");
             return false;
         }
@@ -2842,6 +2922,7 @@ bool home_check(const char *base_path, const char *update_path, const char *keys
     } else if (ok) {
         ok = check_free(j, base_path, keys_path, err, errn) >= 0;
         room = home_free_space();
+        if (room >= 0 && home_prebuild_ready(t->prebuild)) room += (int64_t)home_prebuild_allocated_size(t->prebuild);
         home_close();
     }
     char path[96];
@@ -2914,6 +2995,11 @@ bool home_install(const char *base_path, const char *update_path, const char *ke
         goto close;
     }
     wrote = true;
+    {
+        char dir[64];
+        klfs_dir(app, dir, sizeof(dir));
+        dlc_beside_clear(dir, app);
+    }
     app_log("HOME: installing %016llx v%u %s: %d files, %lld bytes, %d with a title key", (unsigned long long)app,
             j->info.version, home_where_name(where), j->info.contents, (long long)j->info.bytes, j->info.converted);
     int64_t done = 0;
@@ -3263,7 +3349,9 @@ bool home_dlc_has(uint64_t app, uint64_t dlc) {
     for (int i = 0; b && i < nb && !has; i++) has = rd64(b + 24 * i) == dlc && b[24 * i + 12] == META_AOC;
     free(b);
     free(t);
-    return has;
+    char dir[64];
+    klfs_dir(app, dir, sizeof(dir));
+    return has || dlc_beside_has(dir, app, dlc);
 }
 
 typedef struct {
@@ -3378,6 +3466,230 @@ static bool dlc_pass(uint64_t app, uint32_t game, const char *const *paths, int 
     return ok;
 }
 
+typedef struct {
+    uint8_t id[16];
+    uint8_t *head;
+    size_t head_size;
+} Installed;
+
+static int installed_read(void *user, uint64_t off, void *buf, size_t n) {
+    const Installed *f = user;
+    uint8_t *out = buf;
+    if (off < f->head_size) {
+        size_t k = f->head_size - (size_t)off < n ? f->head_size - (size_t)off : n;
+        memcpy(out, f->head + off, k);
+        out += k;
+        off += k;
+        n -= k;
+    }
+    return n && home_content_read(f->id, (int64_t)(off - f->head_size), out, n) ? -1 : 0;
+}
+
+typedef struct {
+    Installed f;
+    Pkg *pkg;
+    Nca nca;
+} Opened;
+
+static void opened_close(Opened *o) {
+    if (o->pkg) {
+        nca_close(&o->nca);
+        pkg_close(o->pkg);
+    }
+    free(o->f.head);
+    memset(o, 0, sizeof(*o));
+}
+
+static bool opened_program(Opened *o, const uint8_t id[16], const char *keys) {
+    char name[48], e2[300];
+    int64_t size = 0;
+    memset(o, 0, sizeof(*o));
+    if (home_content_size(id, &size) || size < 0xc00) return false;
+    memcpy(o->f.id, id, 16);
+    hex(id, 16, name);
+    strcat(name, ".nca");
+    StagePfsFile f = {name, NULL, (size_t)size};
+    o->f.head_size = stage_pfs0_header(&f, 1, NULL);
+    if (!(o->f.head = malloc(o->f.head_size))) return false;
+    stage_pfs0_header(&f, 1, o->f.head);
+    o->pkg = pkg_open_loose(installed_read, &o->f, o->f.head_size + (uint64_t)size, keys, e2, sizeof(e2));
+    if (o->pkg && o->pkg->count && o->pkg->entries[0].nca && o->pkg->entries[0].content_type == NCA_PROGRAM &&
+        nca_open(o->pkg, 0, &o->nca, e2, sizeof(e2)))
+        return true;
+    if (o->pkg) pkg_close(o->pkg);
+    o->pkg = NULL;
+    opened_close(o);
+    return false;
+}
+
+static bool opened_file(Opened *o, const char *name, uint8_t **out, size_t *size) {
+    NcaSection s;
+    uint64_t at, sz;
+    if (!exefs_file(&o->nca, &s, name, &at, &sz, NULL, NULL) || sz < 0x100 || sz > 256u * 1024 * 1024) return false;
+    uint8_t *b = malloc((size_t)sz);
+    if (!b || !nca_section_read(&o->nca, &s, at, b, (size_t)sz)) {
+        free(b);
+        return false;
+    }
+    free(*out);
+    *out = b;
+    *size = (size_t)sz;
+    return true;
+}
+
+static bool opened_sdk(Opened *o, uint8_t **out, size_t *size, char name[8]) {
+    strcpy(name, "sdk");
+    if (opened_file(o, name, out, size)) return true;
+    strcpy(name, "nnSdk");
+    return opened_file(o, name, out, size);
+}
+
+typedef struct {
+    Nca *n;
+    NcaSection s;
+    uint64_t at, size;
+} InstalledRomfs;
+
+static int installed_romfs_read(void *user, uint64_t off, void *buf, size_t n) {
+    InstalledRomfs *r = user;
+    return off > r->size || n > r->size - off || !nca_section_read(r->n, &r->s, r->at + off, buf, n) ? -1 : 0;
+}
+
+static bool installed_code(uint64_t app, const char *ini, const char *keys, DlcCode *code, char *err, size_t errn) {
+    memset(code, 0, sizeof(*code));
+    uint64_t program = 0;
+    uint8_t id[16], best[16];
+    bool patch = false, ok = false;
+    for (const char *l = ini; l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL) {
+        Opened o;
+        if (strncmp(l, "content=", 8) || !unhex(l + 8, id, 16) || !opened_program(&o, id, keys)) continue;
+        NcaSection s;
+        bool is_patch = nca_section(&o.nca, 0, 0, &s) && s.encryption != 1 && s.encryption != 3;
+        uint64_t p = o.pkg->entries[0].program_id;
+        if (!program || p < program || (p == program && is_patch && !patch)) {
+            program = p;
+            patch = is_patch;
+            memcpy(best, id, 16);
+        }
+        opened_close(&o);
+    }
+    Opened o;
+    if (!program || !opened_program(&o, best, keys)) {
+        snprintf(err, errn, "The code of the installed game can't be read.");
+        return false;
+    }
+    if (!opened_file(&o, "main", &code->main, &code->main_size) ||
+        !opened_sdk(&o, &code->sdk, &code->sdk_size, code->sdk_name)) {
+        snprintf(err, errn, "The code of the installed game can't be read (no main or sdk).");
+        goto done;
+    }
+    InstalledRomfs r = {.n = &o.nca};
+    if (nca_section(&o.nca, 0, 0, &r.s) && !r.s.sparse && (r.s.encryption == 1 || r.s.encryption == 3) &&
+        !memcmp(r.s.fs + 8, "IVFC", 4)) {
+        uint32_t layers = rd32(r.s.fs + 0x14);
+        uint8_t header[0x50];
+        if (layers >= 2 && layers <= 7) {
+            const uint8_t *l = r.s.fs + 0x18 + 0x18 * (layers - 2);
+            r.at = rd64(l);
+            r.size = rd64(l + 8);
+            if (r.at <= r.s.end - r.s.start && r.size <= r.s.end - r.s.start - r.at &&
+                installed_romfs_read(&r, 0, header, sizeof(header)) == 0)
+                code->nbuilt = romfs_aoc_indices(installed_romfs_read, &r, header, &code->built);
+            else code->nbuilt = -1;
+        }
+    }
+    if (code->nbuilt < 0) {
+        snprintf(err, errn, "The files of the installed game can't be read.");
+        code->nbuilt = 0;
+        goto done;
+    }
+    if (code->nbuilt && !dlc_code_answers(code)) {
+        snprintf(err, errn, "The installed game holds DLC SeedSwap doesn't know. Add the game to HOME again first.");
+        goto done;
+    }
+    ok = true;
+    for (const char *l = ini; ok && l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL) {
+        Opened q;
+        if (strncmp(l, "content=", 8) || !unhex(l + 8, id, 16) || !memcmp(id, best, 16) || !opened_program(&q, id, keys))
+            continue;
+        uint8_t *sdk = NULL;
+        size_t n = 0;
+        char name[8];
+        if (q.pkg->entries[0].program_id != program && opened_sdk(&q, &sdk, &n, name) &&
+            (strcmp(name, code->sdk_name) || n != code->sdk_size || memcmp(sdk, code->sdk, n))) {
+            snprintf(err, errn, "This game is made of several programs with different code, so its DLC can't be added "
+                     "on HOME.");
+            ok = false;
+        }
+        free(sdk);
+        opened_close(&q);
+    }
+done:
+    opened_close(&o);
+    if (!ok) dlc_code_free(code);
+    if (ok) app_log("HOME: %016llx: code of program %016llx read, %d DLC built in", (unsigned long long)app,
+                    (unsigned long long)program, code->nbuilt);
+    return ok;
+}
+
+static int dlc_beside_wanted(uint64_t app, const char *ini, const char *const *paths, int npaths, const char *keys,
+                             char *err, size_t errn) {
+    if (app >> 56 != 0x04) return 0;
+    char dir[64], e2[300];
+    klfs_dir(app, dir, sizeof(dir));
+    bool want = dlc_beside_count(dir) > 0;
+    for (int d = 0; d < npaths && !want; d++) {
+        if (nup_is_name(paths[d])) {
+            want = true;
+            break;
+        }
+        VfsFile *f = vfs_open(VFS_SD, paths[d], false);
+        Pkg *p = f ? pkg_open(vfs_cb, f, (uint64_t)vfs_size(f), keys, e2, sizeof(e2)) : NULL;
+        for (int k = 0; p && !want && pkg_meta(p, META_AOC, k); k++) {
+            uint64_t other = pkg_meta(p, META_AOC, k)->other_id;
+            want = other != app && dlc_for_game(other, app);
+        }
+        if (p) pkg_close(p);
+        if (f) vfs_close(f);
+    }
+    if (!want) return 0;
+    int n = 0, real = 0;
+    uint8_t *k = ini_keys(ini, &n);
+    for (int i = 0; k && i < n; i++) real += k[16 * i + 12] == META_AOC;
+    free(k);
+    k = ini_records(ini, "beside=", &n);
+    for (int i = 0; k && i < n; i++) real += k[24 * i + 12] == META_AOC;
+    free(k);
+    if (real) {
+        snprintf(err, errn, "This game already has DLC installed the usual way, which would stop working next to this "
+                 "one.");
+        return -1;
+    }
+    if (!klfs_serves(app)) {
+        snprintf(err, errn, "This DLC runs through kaiHEN's LayeredFS, which isn't on. SD:/kaihen/layeredfs/status.txt "
+                 "may say why.");
+        return -1;
+    }
+    return 1;
+}
+
+static int dlc_add_beside(uint64_t app, const HomeInstall *in, const char *ini, const char *const *paths, int npaths,
+                          const char *keys_path, const char *keys, bool check_only, ProgressFn cb, HomeDlcInfo *info,
+                          char *err, size_t errn) {
+    DlcCode code;
+    DlcBeside b;
+    char dir[64];
+    klfs_dir(app, dir, sizeof(dir));
+    if (!installed_code(app, ini, keys, &code, err, errn)) return -1;
+    int r = dlc_beside_add(dir, &code, paths, npaths, keys_path, app, in->version, check_only, cb, &b, err, errn);
+    dlc_code_free(&code);
+    info->bytes = b.bytes;
+    info->left_out = b.left_out;
+    info->needs = b.needs;
+    info->beside = true;
+    return r;
+}
+
 int home_dlc_add(uint64_t app, const char *const *paths, int npaths, const char *keys_path, bool check_only,
                  ProgressFn cb, HomeDlcInfo *info, char *err, size_t errn) {
     app &= ~0xfffull;
@@ -3415,6 +3727,12 @@ int home_dlc_add(uint64_t app, const char *const *paths, int npaths, const char 
     if (!keys) snprintf(err, errn, "prod.keys is needed for DLC (SD:/switch/prod.keys).");
     else if (!listed || !skip) snprintf(err, errn, "Not enough memory.");
     if (err[0] || !open_where(in.where, err, errn)) goto out;
+    int beside = dlc_beside_wanted(app, t, paths, npaths, keys, err, errn);
+    if (beside) {
+        if (beside > 0)
+            r = dlc_add_beside(app, &in, t, paths, npaths, keys_path, keys, check_only, cb, info, err, errn);
+        goto close;
+    }
     if (!dlc_pass(app, in.version, paths, npaths, keys, skip, ns, false, &p, info, NULL, NULL, NULL, err, errn))
         goto close;
     info->bytes = p.bytes;
