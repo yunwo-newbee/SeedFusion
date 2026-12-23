@@ -448,7 +448,10 @@ static void notice_bottom(int x, int bottom, int w, Color accent, const char *ti
 
 static int mods_on(const ModSet *s) {
     int n = 0;
-    for (int i = 0; i < s->count; i++) n += s->mods[i].on && !s->mods[i].problem[0];
+    for (int i = 0; i < s->count; i++) {
+        if (s->mods[i].is_sfce) continue;
+        n += s->mods[i].on && !s->mods[i].problem[0];
+    }
     return n;
 }
 
@@ -456,6 +459,27 @@ static const KaihenTitle *row_kaihen(int game) {
     return game >= U.mod_kbase && game - U.mod_kbase < U.ktitle_count ? &U.ktitles[game - U.mod_kbase] : NULL;
 }
 static const Game *row_game(int game) { return row_kaihen(game) ? &U.kgames[game - U.mod_kbase] : &U.lib.games[game]; }
+// SFCE files live under the host program id, so the cheat row can hang off the edition entry instead of the game
+// actually running in that host. Show the content game's icon/name for those rows.
+static const Game *row_icon_game(const Game *g, const ModInfo *m) {
+    if (!g || g->builtin || !m || !m->is_cheat || !g->title_id) return g;
+    uint64_t base = g->title_id & ~0xFFFull;
+    Library *L = &U.lib;
+    for (int hi = 0; hi < L->hs.count; hi++) {
+        const Host *h = &L->hs.list[hi];
+        if ((h->id & ~0xFFFull) != base && (h->run & ~0xFFFull) != base) continue;
+        const Game *c = NULL, *any = NULL;
+        for (int i = 0; i < L->count; i++) {
+            const Game *t = &L->games[i];
+            if (t == g || t->builtin || t->unknown || t->parked || t->host != hi) continue;
+            if (!any) any = t;
+            if (h->active_id[0] && !strcmp(t->id, h->active_id)) { c = t; break; }
+        }
+        if (!c) c = any;
+        if (c) return c;
+    }
+    return g;
+}
 static const char *row_blocker(int game) {
     return row_kaihen(game) ? lib_kaihen_blocker(&U.lib, row_kaihen(game)) : lib_mods_blocker(&U.lib, game);
 }
@@ -740,7 +764,9 @@ static bool cheat_dlg_save(void) {
     ModInfo *m = cheat_dlg_cur();
     if (!m) return false;
     const KaihenTitle *kt = row_kaihen(U.cheat_dlg_game);
-    bool ok = kt ? mods_cheat_save(kt->rec, m->name, U.cheat_dlg_on, m->cheat_count)
+    bool ok;
+    if (m->is_sfce) ok = mods_sfce_save(m->root, m->name, U.cheat_dlg_on, m->cheat_count);
+    else ok = kt ? mods_cheat_save(kt->rec, m->name, U.cheat_dlg_on, m->cheat_count)
                  : lib_mods_cheat_save(&U.lib, U.cheat_dlg_game, m->name, U.cheat_dlg_on, m->cheat_count);
     if (ok) {
         bool any = false;
@@ -1082,8 +1108,14 @@ static void draw_dialog(void) {
             all_on &= on;
             card_row(row, i == U.cheat_dlg_sel, false);
             gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - 160, C_TEXT, m->cheats[i].name);
-            char sub[64];
-            snprintf(sub, sizeof(sub), "%d 处修改", m->cheats[i].records);
+            char sub[96];
+            if (m->is_sfce) {
+                int rec = m->cheats[i].records, pr = m->cheats[i].ptr_records;
+                const char *kind = pr <= 0 ? "绝对地址·仅本次有效" : (pr >= rec ? "指针链·可跨启动" : "含指针链");
+                if (rec > 1) snprintf(sub, sizeof(sub), "实时内存 · %d 条 · %s", rec, kind);
+                else snprintf(sub, sizeof(sub), "实时内存 · %s", kind);
+            }
+            else snprintf(sub, sizeof(sub), "%d 处修改", m->cheats[i].records);
             gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + 28, row.w - 160, C_DIM, sub);
             Color pc = on ? C_GOOD : C_FAINT;
             const char *pt = on ? "开" : "关";
@@ -1101,6 +1133,12 @@ static void draw_dialog(void) {
         bx -= 28 + yw;
         hit_add((Rect){bx - 12, by - 10, yw + 24, 44}, BTN_Y);
         hint(bx, by, "Y", yl);
+        if (m->is_sfce) {
+            int xw = hint_w("X", "重命名");
+            bx -= 28 + xw;
+            hit_add((Rect){bx - 12, by - 10, xw + 24, 44}, BTN_X);
+            hint(bx, by, "X", "重命名");
+        }
         int aw = hint_w("A", "切换");
         bx -= 28 + aw;
         hit_add((Rect){bx - 12, by - 10, aw + 24, 44}, BTN_A);
@@ -4694,6 +4732,11 @@ static void mod_state(const ModSet *s, int k, const char **tag, Color *c, const 
     if (k < 0) { *tag = "已内置"; *c = C_WARN; *line = "目录已缺失，按 X 移除。"; return; }
     const ModInfo *m = &s->mods[k];
     if (m->problem[0]) { *tag = "无法使用"; *c = C_BAD; *line = m->problem; }
+    else if (m->is_sfce) {
+        *tag = m->on ? "已选" : "未选";
+        *c = m->on ? C_GOOD : C_FAINT;
+        *line = NULL;
+    }
     else if (m->on && m->applied) { *tag = "已内置"; *c = C_GOOD; *line = NULL; }
     else if (m->on) { *tag = "开"; *c = C_WARN; *line = "尚未内置，按 X。"; }
     else if (m->applied) { *tag = "关"; *c = C_WARN; *line = "仍处于内置状态，按 X 移出。"; }
@@ -4703,7 +4746,7 @@ static void mod_state(const ModSet *s, int k, const char **tag, Color *c, const 
 static void draw_overlay_detail(Rect d) {
     int x = d.x + 20, w = d.w - 40, y = d.y + 62;
     y += gfx_text_wrap(FONT_TITLE, x, y, w, 2, C_TEXT, "游戏内实时金手指") + 2;
-    gfx_text_ellipsis(FONT_BODY, x, y, w, C_DIM, "libinject Hub · Cheat Engine");
+    gfx_text_ellipsis(FONT_BODY, x, y, w, C_DIM, "libinject Hub · Cheat Engine · 数值/冻结/指针");
     y += gfx_line_height(FONT_BODY) + 12;
     bool en = overlay_enabled();
     Color c = en ? C_GOOD : C_FAINT;
@@ -4738,7 +4781,7 @@ static void draw_overlay_detail(Rect d) {
     y += 6;
     if (U.cheat_row_count == 0 && d.y + d.h - y > 56)
         gfx_text_wrap(FONT_SMALL, x, y, w, 3, C_DIM,
-                      "静态金手指：把 .pchtxt / .ips / .ips32 放到 SD:/switch/seedswap/cheats/<标题 ID>/，放入后会出现在左侧列表。");
+                      "金手指：把 .pchtxt / .ips / .ips32 / .sfce 放到 SD:/switch/seedswap/cheats/<标题 ID>/，放入后会出现在左侧列表。.sfce 为游戏内 Cheat Engine 保存的实时配置。");
 }
 
 static void draw_mods(void) {
@@ -4757,13 +4800,13 @@ static void draw_mods(void) {
             y += 56;
             char where[320];
             snprintf(where, sizeof(where),
-                     "将金手指文件（.pchtxt / .ips / .ips32）放入 SD:%s/<标题 ID>/ 下，按 A 开启或选择，按 X 写入游戏，重启游戏后生效；标题 ID 见游戏库页面。",
+                     "将金手指文件（.pchtxt / .ips / .ips32 / .sfce）放入 SD:%s/<标题 ID>/ 下，按 A 开启或选择条目；.pchtxt/.ips 按 X 写入游戏，.sfce 实时配置在启动游戏后由 Cheat Engine 自动加载。标题 ID 见游戏库页面。",
                      CHEATS_DIR);
             y += gfx_text_wrap(FONT_BODY, x, y, w, 5, C_DIM, where) + 18;
             y += gfx_text_wrap(FONT_BODY, x, y, w, 4, C_DIM,
-                               "推荐使用 .pchtxt：文件名可自由取名，补丁里已写明 Build ID。.ips / .ips32 需以 Build ID 或模块名命名。") + 18;
-            gfx_text_wrap(FONT_BODY, x, y, w, 4, C_GOOD,
-                          "游戏内实时金手指已内置：通过宿主运行时，游戏中按 L + ↓ 打开 Hub，选择 Cheat Engine 即可搜索和修改数值（64 位游戏通用）。");
+                               "推荐静态金手指使用 .pchtxt：文件名自由取名，补丁内写明 Build ID；.ips/.ips32 需以 Build ID 或模块名命名。.sfce 由游戏内 Cheat Engine 的“Save / reuse (SFCE config)”保存生成，可在此多选复用。") + 18;
+            gfx_text_wrap(FONT_BODY, x, y, w, 5, C_GOOD,
+                          "游戏内实时金手指已内置：通过宿主运行时按当前组合键打开 Hub 并进入 Cheat Engine，支持数值扫描（首次/再次/变化/增减）、冻结锁定、指针扫描与多级指针锁定（64 位游戏通用）。");
         } else {
             gfx_text(FONT_TITLE, x, y, C_TEXT, "尚无模组");
             y += 56;
@@ -4802,7 +4845,9 @@ static void draw_mods(void) {
         }
         const Game *g = row_game(mr->game);
         const ModSet *s = &U.mod_sets[mr->game];
-        game_icon(g, (Rect){r.x + 14, r.y + 14, 48, 48}, false);
+        const ModInfo *rm = mr->mod >= 0 ? &s->mods[mr->mod] : NULL;
+        const Game *ig = row_icon_game(g, rm);
+        game_icon(ig, (Rect){r.x + 14, r.y + 14, 48, 48}, false);
         const char *tag, *line;
         Color c;
         mod_state(s, mr->mod, &tag, &c, &line);
@@ -4811,12 +4856,11 @@ static void draw_mods(void) {
         gfx_text_ellipsis(FONT_BODY, r.x + 78, r.y + 12, bx - (r.x + 78) - 10, C_TEXT,
                           mr->mod >= 0 ? s->mods[mr->mod].name : "内置模组");
         char sub[200];
-        const ModInfo *rm = mr->mod >= 0 ? &s->mods[mr->mod] : NULL;
         if (rm && rm->is_cheat && rm->is_pchtxt && rm->cheat_count > 1) {
             int on = 0;
             for (int q = 0; q < rm->cheat_count; q++) on += rm->cheats[q].on;
-            snprintf(sub, sizeof(sub), "%s  ·  %d/%d", g->name, on, rm->cheat_count);
-        } else snprintf(sub, sizeof(sub), "%s", g->name);
+            snprintf(sub, sizeof(sub), "%s  ·  %d/%d", ig->name, on, rm->cheat_count);
+        } else snprintf(sub, sizeof(sub), "%s", ig->name);
         gfx_text_ellipsis(FONT_SMALL, r.x + 78, r.y + 44, r.w - 94, C_DIM, sub);
     }
     scrollbar(area, U.scroll[TAB_MODS], count, per);
@@ -4831,10 +4875,11 @@ static void draw_mods(void) {
     const Game *g = row_game(mr->game);
     const ModSet *s = &U.mod_sets[mr->game];
     const ModInfo *m = mr->mod >= 0 ? &s->mods[mr->mod] : NULL;
+    const Game *vg = row_icon_game(g, m);
     bool kai = row_kaihen(mr->game) != NULL;
     int x = d.x + 20, w = d.w - 40, y = d.y + 62;
     y += gfx_text_wrap(FONT_TITLE, x, y, w, 2, C_TEXT, m ? m->name : "内置模组");
-    gfx_text_ellipsis(FONT_BODY, x, y + 2, w, C_DIM, g->name);
+    gfx_text_ellipsis(FONT_BODY, x, y + 2, w, C_DIM, vg->name);
     y += gfx_line_height(FONT_BODY) + 12;
     const char *tag, *line;
     Color c;
@@ -4869,9 +4914,16 @@ static void draw_mods(void) {
     snprintf(v, sizeof(v), "%d / %d %s", s->applied, usable, kai ? "位于 kaiHEN 目录" : "内置");
     info_row(x, y, w, "本游戏", v, C_TEXT);
     y += INFO_H;
-    snprintf(v, sizeof(v), "%016llX", (unsigned long long)g->title_id);
+    snprintf(v, sizeof(v), "%016llX", (unsigned long long)vg->title_id);
     info_row(x, y, w, "目录", v, C_DIM);
     y += INFO_H;
+    if (m && m->is_sfce) {
+        notice_bottom(x, d.y + d.h - 20, w, C_INFO, "实时金手指",
+                      "在左侧按 A 选择条目；启动游戏后由内置 Cheat Engine 自动加载并锁定所选条目，无需按 X 写入游戏文件。"
+                      "注意：绝对地址每次进游戏都会变化，仅当次有效；要跨启动复用，请在游戏内 CE 里对地址 find pointers → "
+                      "watch+lock 存成指针链（ptr）。");
+        return;
+    }
     const char *why = row_blocker(mr->game), *nt = NULL, *nb = NULL;
     char body[300];
     Color nc = C_INFO;
@@ -4914,7 +4966,7 @@ static void cheat_dlg_toggle(void) {
     U.cheat_dlg_on[i] = !U.cheat_dlg_on[i];
     if (!cheat_dlg_save()) {
         U.cheat_dlg_on[i] = !U.cheat_dlg_on[i];
-        message(C_BAD, "未更改", "无法写入 mods.ini。");
+        message(C_BAD, "未更改", "无法保存金手指配置。");
     }
 }
 
@@ -4929,8 +4981,24 @@ static void cheat_dlg_toggle_all(void) {
     for (int i = 0; i < cnt && i < CHEAT_MAX_SECTIONS; i++) U.cheat_dlg_on[i] = !all_on;
     if (!cheat_dlg_save()) {
         for (int i = 0; i < cnt && i < CHEAT_MAX_SECTIONS; i++) U.cheat_dlg_on[i] = old[i];
-        message(C_BAD, "未更改", "无法写入 mods.ini。");
+        message(C_BAD, "未更改", "无法保存金手指配置。");
     }
+}
+
+static void cheat_dlg_rename(void) {
+    ModInfo *m = cheat_dlg_cur();
+    int cnt = cheat_dlg_count();
+    if (!m || !m->is_sfce || !cnt) return;
+    if (U.cheat_dlg_sel < 0 || U.cheat_dlg_sel >= cnt) return;
+    int i = U.cheat_dlg_sel;
+    char out[48] = "";
+    if (!plat_keyboard("金手指名称（如 金币9999）", m->cheats[i].name, out, sizeof(out))) return;
+    if (!out[0]) return;
+    if (!mods_sfce_rename(m->root, m->name, i, out)) {
+        message(C_BAD, "未更改", "无法保存金手指名称。");
+        return;
+    }
+    snprintf(m->cheats[i].name, sizeof(m->cheats[i].name), "%s", out);
 }
 
 static void mods_toggle(void) {
@@ -4951,7 +5019,7 @@ static void mods_toggle(void) {
     ModInfo *m = &s->mods[mr->mod];
     if (m->problem[0]) { message(C_WARN, m->name, "%s", m->problem); return; }
     const KaihenTitle *kt = row_kaihen(mr->game);
-    if (m->is_cheat && m->is_pchtxt && m->cheat_count > 1) {
+    if (m->is_cheat && m->is_pchtxt && (m->cheat_count > 1 || m->is_sfce)) {
         U.cheat_dlg_game = mr->game;
         U.cheat_dlg_mod = mr->mod;
         U.cheat_dlg_sel = 0;
@@ -4998,6 +5066,10 @@ static void mods_confirm(void) {
     int gi = mr->game;
     const Game *g = row_game(gi);
     const ModSet *s = &U.mod_sets[gi];
+    if (mr->mod >= 0 && s->mods[mr->mod].is_sfce) {
+        message(C_INFO, "实时金手指无需内置", "在左侧按 A 选择条目，启动游戏后由内置 Cheat Engine 自动加载并锁定，无需按 X 写入游戏文件。");
+        return;
+    }
     const char *why = row_blocker(gi);
     bool kai = row_kaihen(gi) != NULL;
     (void)L;
@@ -5429,6 +5501,7 @@ bool ui_input(uint64_t b) {
         if (U.cheat_dlg_sel >= U.cheat_dlg_top + HOST_ROWS) U.cheat_dlg_top = U.cheat_dlg_sel - HOST_ROWS + 1;
         if (b & BTN_A) cheat_dlg_toggle();
         else if (b & BTN_Y) cheat_dlg_toggle_all();
+        else if (b & BTN_X) cheat_dlg_rename();
         else if (b & BTN_B) {
             U.dlg = DLG_NONE;
             U.mods_loaded = false;

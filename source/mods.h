@@ -12,6 +12,7 @@ typedef struct {
     char name[48];
     bool on;
     int records;
+    int ptr_records;
 } CheatSection;
 
 typedef struct {
@@ -25,6 +26,7 @@ typedef struct {
     uint32_t cheat_base;
     bool is_cheat;
     bool is_pchtxt;
+    bool is_sfce;
     int cheat_count;
     CheatSection cheats[CHEAT_MAX_SECTIONS];
     bool on;
@@ -53,6 +55,8 @@ void mods_set_free(ModSet *set);
 bool mods_set_copy(ModSet *dst, const ModSet *src);
 bool mods_set_on(const char *game_dir, const char *name, bool on);
 bool mods_cheat_save(const char *game_dir, const char *name, const bool *sel, int n);
+bool mods_sfce_save(const char *dir, const char *name, const bool *sel, int n);
+bool mods_sfce_rename(const char *dir, const char *name, int idx, const char *newname);
 void mods_update_pending(ModSet *set);
 bool mods_apply(const char *folder, const char *game_dir, uint64_t title_id, const ModSet *set, ProgressFn cb,
                 ModResult *res, char *err, size_t errn);
@@ -89,4 +93,5 @@ bool pchtxt_parse(const char *text, size_t n, IpsPatch *out, char *err, size_t e
 bool pchtxt_parse_sel(const char *text, size_t n, const bool *keep, int keep_n, IpsPatch *out, char *err,
                       size_t errn);
 int pchtxt_sections(const char *text, size_t n, CheatSection *out, int max, char *err, size_t errn);
+int sfce_sections(const char *text, size_t n, CheatSection *out, int max, char *err, size_t errn);
 void ips_free(IpsPatch *p);

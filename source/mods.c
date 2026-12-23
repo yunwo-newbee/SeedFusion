@@ -499,6 +499,7 @@ static bool cheat_read(const char *path, const char *name, ModInfo *m, bool keep
     if (old_n > CHEAT_MAX_SECTIONS) old_n = CHEAT_MAX_SECTIONS;
     for (int i = 0; i < old_n; i++) old_on[i] = m->cheats[i].on;
     m->is_pchtxt = false;
+    m->is_sfce = false;
     m->cheat_count = 0;
     void *d = NULL;
     size_t dn = 0;
@@ -510,7 +511,17 @@ static bool cheat_read(const char *path, const char *name, ModInfo *m, bool keep
     const char *e = ext(name);
     char why[160] = "";
     bool ok = false;
-    if (!strcasecmp(e, ".pchtxt")) {
+    if (!strcasecmp(e, ".sfce")) {
+        m->is_pchtxt = true;
+        m->is_sfce = true;
+        int sc = sfce_sections(d, dn, m->cheats, CHEAT_MAX_SECTIONS, why, sizeof(why));
+        ok = sc >= 0;
+        if (ok) {
+            m->cheat_count = sc;
+            if (old_n == sc && keep_sel)
+                for (int i = 0; i < sc; i++) m->cheats[i].on = old_on[i];
+        }
+    } else if (!strcasecmp(e, ".pchtxt")) {
         m->is_pchtxt = true;
         int sc = pchtxt_sections(d, dn, m->cheats, CHEAT_MAX_SECTIONS, why, sizeof(why));
         ok = sc >= 0;
@@ -543,7 +554,7 @@ static bool cheat_read(const char *path, const char *name, ModInfo *m, bool keep
         return false;
     }
     m->fingerprint = cheat_fp_sel(m);
-    m->patches = 1;
+    m->patches = m->is_sfce ? 0 : 1;
     return true;
 }
 
@@ -555,8 +566,9 @@ static void scan_cheats(uint64_t tid, const char *off, const char *applied, cons
     if (vfs_list(VFS_SD, dir, &e, &n) != 0) return;
     if (n > 1) qsort(e, (size_t)n, sizeof(*e), cmp_entry);
     for (int i = 0; i < n; i++) {
-        if (e[i].is_dir || junk(e[i].name) || !is_patch(e[i].name) || strchr(e[i].name, ':') ||
-            strlen(e[i].name) >= 64)
+        if (e[i].is_dir || junk(e[i].name) ||
+            !(is_patch(e[i].name) || !strcasecmp(ext(e[i].name), ".sfce")) ||
+            strchr(e[i].name, ':') || strlen(e[i].name) >= 64)
             continue;
         if (!grow(&out->mods, &out->cap, out->count + 1, sizeof(ModInfo))) break;
         ModInfo *m = &out->mods[out->count++];
@@ -568,12 +580,14 @@ static void scan_cheats(uint64_t tid, const char *off, const char *applied, cons
         snprintf(p, sizeof(p), "%s/%s", dir, e[i].name);
         cheat_read(p, m->name, m, false);
         if (m->is_pchtxt && m->cheat_count > 0) {
-            uint64_t mask = 0;
-            bool have_mask = cheat_mask_get(cheat_on, m->name, &mask);
-            if (have_mask) {
-                for (int k = 0; k < m->cheat_count; k++) m->cheats[k].on = (mask >> k) & 1u;
-            } else if (in_list(off, m->name)) {
-                for (int k = 0; k < m->cheat_count; k++) m->cheats[k].on = false;
+            if (!m->is_sfce) {
+                uint64_t mask = 0;
+                bool have_mask = cheat_mask_get(cheat_on, m->name, &mask);
+                if (have_mask) {
+                    for (int k = 0; k < m->cheat_count; k++) m->cheats[k].on = (mask >> k) & 1u;
+                } else if (in_list(off, m->name)) {
+                    for (int k = 0; k < m->cheat_count; k++) m->cheats[k].on = false;
+                }
             }
             m->on = false;
             for (int k = 0; k < m->cheat_count; k++) m->on |= m->cheats[k].on;
@@ -646,6 +660,7 @@ void mods_update_pending(ModSet *set) {
     set->pending = set->partial;
     for (int i = 0; i < set->count; i++) {
         const ModInfo *m = &set->mods[i];
+        if (m->is_sfce) continue;
         bool use = m->on && !m->problem[0];
         if (use && m->applied) have++;
         if (use != m->applied) set->pending = true;
@@ -731,6 +746,272 @@ bool mods_cheat_save(const char *game_dir, const char *name, const bool *sel, in
     free(nco);
     free(co);
     free(ini);
+    return ok;
+}
+
+static size_t sfce_fit_utf8(const char *s, size_t len, size_t cap) {
+    if (cap == 0) return 0;
+    if (len > cap - 1) len = cap - 1;
+    size_t k = 0;
+    while (k < len) {
+        unsigned char c = (unsigned char)s[k];
+        size_t need = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 1;
+        if (k + need > len) break;
+        k += need;
+    }
+    return k;
+}
+
+/* SFCE1 format:
+ *   SFCE1
+ *   [entry name]                      optional named group
+ *   W|on|ptr|type|value|mod|anchor_off|anchor_abs|noffs|off0|off1|off2|addr|name
+ * W lines inside a [group] belong to that group (one toggleable entry in the UI);
+ * W lines without a group header are individual legacy entries. */
+int sfce_sections(const char *text, size_t n, CheatSection *out, int max, char *err, size_t errn) {
+    if (!text || n < 5 || memcmp(text, "SFCE1", 5)) {
+        snprintf(err, errn, "not an SFCE cheat config");
+        return -1;
+    }
+    int count = 0;
+    bool in_group = false;
+    char gname[48];
+    gname[0] = 0;
+    bool gon = true;
+    int grecs = 0;
+    int gptr = 0;
+    size_t i = 0;
+    while (i < n) {
+        size_t ls = i;
+        while (i < n && text[i] != '\n') i++;
+        size_t le = i;
+        if (i < n) i++;
+        while (le > ls && (text[le - 1] == '\r' || text[le - 1] == ' ' || text[le - 1] == '\t')) le--;
+        while (ls < le && (text[ls] == ' ' || text[ls] == '\t')) ls++;
+        if (le - ls < 2) continue;
+        if (text[ls] == '[' && text[le - 1] == ']') {
+            if (in_group && grecs > 0) {
+                if (out && count < max) {
+                    CheatSection *cs = &out[count];
+                    memset(cs, 0, sizeof(*cs));
+                    memcpy(cs->name, gname, sizeof(cs->name));
+                    cs->on = gon;
+                    cs->records = grecs;
+                    cs->ptr_records = gptr;
+                }
+                count++;
+            }
+            in_group = true;
+            grecs = 0;
+            gon = true;
+            gptr = 0;
+            const char *nm = text + ls + 1;
+            size_t nl = (size_t)(le - 1 - (ls + 1));
+            while (nl > 0 && (*nm == ' ' || *nm == '\t')) { nm++; nl--; }
+            size_t fl = sfce_fit_utf8(nm, nl, sizeof(gname));
+            memcpy(gname, nm, fl);
+            gname[fl] = 0;
+            if (!gname[0]) snprintf(gname, sizeof(gname), "cheat");
+            continue;
+        }
+        if (!(text[ls] == 'W' && text[ls + 1] == '|')) continue;
+        /* W|on|ptr|type|value|mod|anchor_off|anchor_abs|noffs|off0|off1|off2|addr|name */
+        const char *p = text + ls, *end = text + le;
+        int field = 0;
+        int on = 0;
+        int ptr = 0;
+        const char *name = NULL;
+        size_t name_len = 0;
+        while (p < end) {
+            const char *q = p;
+            while (q < end && *q != '|') q++;
+            if (field == 1) on = (p < q && *p == '1');
+            if (field == 2) ptr = (p < q && *p == '1');
+            if (field == 13) {
+                name = p;
+                name_len = (size_t)(end - p);
+                break;
+            }
+            field++;
+            p = (q < end) ? q + 1 : end;
+        }
+        if (in_group) {
+            grecs++;
+            if (ptr) gptr++;
+            if (!on) gon = false;
+            continue;
+        }
+        if (out && count < max) {
+            CheatSection *cs = &out[count];
+            memset(cs, 0, sizeof(*cs));
+            size_t fl = name ? sfce_fit_utf8(name, name_len, sizeof(cs->name)) : 0;
+            if (fl) memcpy(cs->name, name, fl);
+            cs->name[fl] = 0;
+            if (!cs->name[0]) snprintf(cs->name, sizeof(cs->name), "cheat");
+            cs->on = on != 0;
+            cs->records = 1;
+            cs->ptr_records = ptr;
+        }
+        count++;
+    }
+    if (in_group && grecs > 0) {
+        if (out && count < max) {
+            CheatSection *cs = &out[count];
+            memset(cs, 0, sizeof(*cs));
+            memcpy(cs->name, gname, sizeof(cs->name));
+            cs->on = gon;
+            cs->records = grecs;
+            cs->ptr_records = gptr;
+        }
+        count++;
+    }
+    if (count == 0) {
+        snprintf(err, errn, "SFCE config has no entries");
+        return -1;
+    }
+    return count;
+}
+
+bool mods_sfce_save(const char *dir, const char *name, const bool *sel, int n) {
+    char path[PATH_LEN];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    void *d = NULL;
+    size_t dn = 0;
+    if (!read_blob(VFS_SD, path, PATCH_MAX, &d, &dn)) return false;
+    char *out = malloc(dn + 64);
+    if (!out) { free(d); return false; }
+    const char *src = d;
+    size_t o = 0, i = 0;
+    int next_sec = 0;
+    bool in_group = false;
+    int grp_sec = -1;
+    while (i < dn) {
+        size_t ls = i;
+        while (i < dn && src[i] != '\n') i++;
+        size_t le = i;
+        if (i < dn) i++;
+        size_t ts = ls, te = le;
+        while (ts < te && (src[ts] == ' ' || src[ts] == '\t')) ts++;
+        while (te > ts && (src[te - 1] == '\r' || src[te - 1] == ' ' || src[te - 1] == '\t')) te--;
+        if (te - ts >= 2 && src[ts] == '[' && src[te - 1] == ']') {
+            in_group = true;
+            grp_sec = -1;
+            for (size_t k = ls; k < le; k++) out[o++] = src[k];
+            if (i < dn) out[o++] = '\n';
+        } else if (te - ts >= 2 && src[ts] == 'W' && src[ts + 1] == '|') {
+            int s;
+            if (in_group) {
+                if (grp_sec < 0) grp_sec = next_sec++;
+                s = grp_sec;
+            } else {
+                s = next_sec++;
+            }
+            bool on = (sel && s < n) ? sel[s] : false;
+            for (size_t k = ls; k < ts + 2; k++) out[o++] = src[k];
+            out[o++] = on ? '1' : '0';
+            const char *p = src + ts + 2;
+            const char *end = src + le;
+            while (p < end && *p != '|') p++;
+            if (p < end) p++;
+            while (p < end) out[o++] = *p++;
+            if (i < dn) out[o++] = '\n';
+        } else {
+            for (size_t k = ls; k < le; k++) out[o++] = src[k];
+            if (i < dn) out[o++] = '\n';
+        }
+    }
+    out[o] = 0;
+    free(d);
+    bool ok = write_text(VFS_SD, path, out);
+    free(out);
+    return ok;
+}
+
+bool mods_sfce_rename(const char *dir, const char *name, int idx, const char *newname) {
+    if (!dir || !name || !newname || idx < 0) return false;
+    char safe[48];
+    size_t sn = 0;
+    for (const char *p = newname; p && *p && sn + 1 < sizeof(safe); p++) {
+        if (*p == '[' || *p == ']' || *p == '|' || *p == '\r' || *p == '\n') continue;
+        safe[sn++] = *p;
+    }
+    while (sn > 0 && (safe[sn - 1] == ' ' || safe[sn - 1] == '\t')) sn--;
+    sn = sfce_fit_utf8(safe, sn, sizeof(safe));
+    safe[sn] = 0;
+    if (!sn) return false;
+    char path[PATH_LEN];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    void *d = NULL;
+    size_t dn = 0;
+    if (!read_blob(VFS_SD, path, PATCH_MAX, &d, &dn)) return false;
+    const char *src = d;
+    size_t target_ls = 0, target_le = 0, name_pos = 0;
+    int mode = 0, next_sec = 0, grp_sec = -1;
+    bool in_group = false, found = false;
+    size_t pend_ls = 0, pend_le = 0;
+    size_t i = 0;
+    while (i < dn && !found) {
+        size_t ls = i;
+        while (i < dn && src[i] != '\n') i++;
+        size_t le = i;
+        if (i < dn) i++;
+        size_t ts = ls, te = le;
+        while (ts < te && (src[ts] == ' ' || src[ts] == '\t')) ts++;
+        while (te > ts && (src[te - 1] == '\r' || src[te - 1] == ' ' || src[te - 1] == '\t')) te--;
+        if (te - ts >= 2 && src[ts] == '[' && src[te - 1] == ']') {
+            in_group = true;
+            grp_sec = -1;
+            pend_ls = ls;
+            pend_le = le;
+            continue;
+        }
+        if (!(te - ts >= 2 && src[ts] == 'W' && src[ts + 1] == '|')) continue;
+        if (in_group) {
+            if (grp_sec < 0) grp_sec = next_sec++;
+            if (grp_sec == idx) {
+                target_ls = pend_ls;
+                target_le = pend_le;
+                mode = 1;
+                found = true;
+            }
+        } else {
+            int s = next_sec++;
+            if (s == idx) {
+                size_t pipes = 0, p = ts, nmpos = le;
+                for (; p < le; p++) {
+                    if (src[p] == '|') {
+                        pipes++;
+                        if (pipes == 13) { nmpos = p + 1; break; }
+                    }
+                }
+                while (nmpos < le && src[nmpos] == ' ') nmpos++;
+                target_ls = ls;
+                target_le = le;
+                name_pos = nmpos;
+                mode = 2;
+                found = true;
+            }
+        }
+    }
+    if (!found) { free(d); return false; }
+    char *out = malloc(dn + sn + 16);
+    if (!out) { free(d); return false; }
+    size_t o = 0;
+    if (mode == 1) {
+        for (size_t k = 0; k < target_ls; k++) out[o++] = src[k];
+        out[o++] = '[';
+        for (size_t k = 0; k < sn; k++) out[o++] = safe[k];
+        out[o++] = ']';
+        for (size_t k = target_le; k < dn; k++) out[o++] = src[k];
+    } else {
+        for (size_t k = 0; k < name_pos; k++) out[o++] = src[k];
+        for (size_t k = 0; k < sn; k++) out[o++] = safe[k];
+        for (size_t k = target_le; k < dn; k++) out[o++] = src[k];
+    }
+    out[o] = 0;
+    free(d);
+    bool ok = write_text(VFS_SD, path, out);
+    free(out);
     return ok;
 }
 
@@ -1909,6 +2190,7 @@ static bool gather(uint64_t tid, const ModSet *set, const char *names, Gathered 
         const ModInfo *m = &set->mods[i];
         if (names ? !in_list(names, m->name) : (!m->on || m->problem[0])) continue;
         if (m->is_cheat) {
+            if (m->is_sfce) continue;
             if (!have_cdir) {
                 snprintf(err, errn, "%s: cheat folder is missing.", m->name);
                 gathered_free(g);

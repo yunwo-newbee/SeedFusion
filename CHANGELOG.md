@@ -1,5 +1,59 @@
 ﻿# 更新日志 / Changelog
 
+## v1.0.21 (2026-12-23) — 游戏内 Cheat Engine 界面布局修复（不超出右边界）
+
+- Value scan：`type` 与 `compare` 两个下拉各占一行，不再把右侧的 `= value` 选框顶出面板；下拉标签改短为 `compare`。
+- 选中结果后的按钮拆成两行：第一行 `write value to selected`，第二行 `freeze selected` / `watch selected` / `find pointers`，不再被右边界裁掉文字。
+- Watch / Lock 行去掉值后面的类型后缀（类型仍写在 SFCE 条目的名字里），避免 `use/set/del` 被挤出；指针链结果的地址并入链描述行，`use` / `watch+lock` 单独一行。
+- Save / reuse（SFCE）底部英文说明行缩短到面板宽度内；`Files:` 路径省略为 `<tid>`。
+- 仅需替换 `SeedFusion.nro`（内嵌新版 overlay，Cheat Engine v0.7）。
+
+## v1.0.20 (2026-12-23) — 金手指类型与比较方式补全（对齐 EdiZon SE）
+
+- 参照 Switch 1 大气层的 EdiZon SE，数据类型补全为 10 种：u8 / u16 / u32 / u64、s8 / s16 / s32 / s64、float f32、double f64（本次新增 s8、s16、s64）。
+- 比较方式补全为 10 种，首次扫描（First scan）与再次扫描（Next scan）都可用：`= value`、`!= value`、`> value`、`< value`、`>= value`、`<= value`、`changed`、`increased`、`decreased`、`unchanged`；浮点与有符号类型按真实数值大小比较。首次扫描选后 4 种动态比较时按 `= value` 处理。
+- 数值输入：有符号类型与浮点都有 `-` 键，浮点有 `.` 键；`+1 / -1` 对有符号类型允许从 0 减到负数。
+- SFCE 类型列新增 7=s8、8=s16、9=s64（0..6 含义不变），旧存档照常加载。
+- 需替换压缩包内 `SeedFusion.nro`（内嵌新版 overlay，Cheat Engine v0.6）。
+
+## v1.0.19 (2026-12-23) — 金手指新增浮点/64 位等数据类型
+
+- 游戏内 Cheat Engine 的 `type` 新增 **float f32 (4 bytes)**、**double f64 (8 bytes)**、**u64 (8 bytes)**、**s32 (4 bytes)**，连同原有 u32/u16/u8 共 7 种；扫描、再次扫描（=值/变化/增减/未变，浮点与有符号按数值比较）、写入、watch/lock 冻结、指针链锁定全部支持。
+- 数值输入从纯整数键改为文本框式：浮点类型多出 `.` 按钮，浮点与 s32 多出 `-` 按钮，`+1/-1` 对浮点按 ±1.0 步进；结果列表与 watch 列表按类型显示（浮点最多 3 位小数并去掉末尾 0）。
+- SFCE 文件兼容旧格式：`W|` 行的 `type` 列沿用 0=u32 1=u16 2=u8，新增 3=f32 4=f64 5=u64 6=s32；`value` 列存数值的原始位（浮点为其 IEEE-754 位模式），旧存档可照常加载。
+- 需同时替换压缩包内的 `SeedFusion.nro`（内嵌新版 overlay，Cheat Engine v0.5）。
+
+## v1.0.18 (2026-12-23) — 金手指列表显示内容游戏图标 + 地址类型提示
+
+- 修复「模组 → 金手指」列表里 `.sfce` 条目显示宿主（Switch 2 Edition）游戏图标/名称的问题：改为显示该宿主当前正在运行的内容游戏（`state.ini` 的 `active.<宿主>`）的图标、名称与标题 ID；如果宿主里跑的就是它本身则保持原样。
+- SeedFusion「金手指内容」对话框每条副标题标注地址类型：`绝对地址·仅本次有效`（`ptr=0`，每次进游戏地址都会变，重启后需重新搜索）或 `指针链·可跨启动`（`ptr=1`）。
+- 金手指详情页提示同步补充说明：绝对地址仅当次有效；需跨启动复用请在游戏内 CE 里对地址 `find pointers` → `watch+lock` 存成指针链。
+- 仅需替换 `SeedFusion.nro`（插件与 kaiHEN 要求不变，压缩包内仍是 v1.0.17 的 `libinject-plugin.nso`）。
+
+## v1.0.17 (2026-12-23) — 金手指命名分组与追加保存（SFCE）
+
+- 游戏内 Cheat Engine 的 SFCE 面板改为「命名 + 追加」：name 旁的 edit 打开屏幕键盘输入名称（A–Z、0–9、空格、-、_）；槽位按钮改为 add（把当前 Watch/Lock 列表作为新分组 [名称] 追加到 ce-slotN.sfce，不再覆盖已有条目）/ load / wipe。
+- .sfce 新增命名分组格式：[金币9999] 头行后跟随该组的若干 W|... 行；旧的无分组 .sfce 仍兼容（每条 W 行独立）。
+- SeedFusion「金手指内容」对话框：按分组显示自定义名称，副标题显示「实时内存条目 · N 条」；A 切换整组开关（同时改写该组所有 W 行的 on 字段），X 用系统键盘重命名（支持中文），Y 全开/全关。
+- 修复内置 libinject-plugin.nso 写 SD 失败（save failed (SD write error, wrote -1/...)）：写入改为多写法回退并记录诊断日志，.sfce 现已可正常保存、可被游戏启动时自动加载。
+- 需更新压缩包内的 SeedFusion.nro 与 libinject-plugin.nso（仍要求 kaiHEN 20261219.1）。
+
+## v1.0.16 (2026-12-23) — 金手指配置保存/复用（SFCE）
+
+- 游戏内 Cheat Engine 新增 **Save / reuse (SFCE config)**：4 个槽位，可把当前 Watch/Lock 列表、冻结值、u32/u16/u8 类型、指针链保存为 `SD:/switch/seedswap/cheats/<标题ID>/ce-slot1..4.sfce`。
+- 新增 `libinject-plugin.nso` 分块 SD 读写 IPC（`SdReadChunk` / `SdWriteChunk`），游戏中无需退出即可保存/载入配置；启动游戏时自动读取当前标题目录下 4 个槽位里已开启的条目并应用。
+- SeedFusion「模组 → 金手指」现在识别 `.sfce` 文件：与 `.pchtxt` 一样列出、打开后多选条目；按 A 勾选/取消会直接改写 `.sfce` 的 `on` 字段，无需按 X 写入游戏文件（启动游戏后由 Cheat Engine 自动加载并锁定）。
+- 需更新压缩包内的 `libinject-plugin.nso` 与 `SeedFusion.nro`（仍要求 kaiHEN 20261219.1）。
+
+
+## v1.0.15 (2026-12-23) — 金手指动态功能：冻结锁定、动态比较扫描、指针扫描
+
+- 游戏内 Cheat Engine 新增 **Watch / Lock** 列表：扫描结果可 `watch selected` 或 `freeze selected`，勾选 `lock` 后每帧自动写回目标值（即使关闭 Hub 也持续生效），支持 `set` 用当前键盘数值改写、`use` 跳转到地址、`del` 删除、一键解冻 / 清空；最多 16 条。
+- 新增第二次扫描比较模式：`= value`、`changed`、`increased`、`decreased`、`unchanged`，首次扫描会记录基线值，再次扫描按变化筛选，适合不知道精确数值或持续变化的血量/金币。
+- 新增 **Pointer scan**：对选中结果搜索稳定指针链（最多 3 级、可调偏移范围 0x20–0x2000），自动锚定到模块基址并显示 `#模块+偏移 -> +偏移 -> target`；可 `use` 跳到解析地址，或 `watch+lock` 生成多级指针锁定，每帧自动解引用并写回数值。
+- 重建内置 `overlay/cheat-overlay.nso`（libinject Hub + Cheat Engine v0.3）；SeedFusion 模组→金手指页说明同步更新。
+- 仍需 kaiHEN 20261219.1 与新版 `libinject-plugin.nso`（压缩包内已包含）。
+
 ## v1.0.14 (2026-12-23) — 对齐 SeedSwap 1.13.0
 
 - 后端整体对齐上游 SeedSwap 1.13.0：Switch 2 Edition DLC、`.nup` 直装主页、HOME 预写数据、签名插件更新、修复补丁与版本检测等；版本号仍为 SeedFusion `1.0.14`（SeedSwap 核心 `1.13.0`）。

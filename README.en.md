@@ -1,4 +1,4 @@
-# SeedFusion v1.0.14
+# SeedFusion v1.0.21
 
 **作者 / Author: Yunwo**
 
@@ -41,7 +41,7 @@ The other small features and the file manager were made along the way once we ha
 | **USB scan / convert / run from drive** | Superfloppy, MBR and GPT layouts. With an nx2-enabled kaiHEN, a game can stay on the drive while only its code is copied into a host slot |
 | **Fragmented exFAT speed-up** | Patches kaiHEN `usbms` so fragmented exFAT drives no longer fall back to slow cluster-by-cluster reads — USB game reads go from ~3 MiB/s to ~59 MiB/s |
 | **Mods** | The **Mods** page lists, installs and removes RomFS/LayeredFS mods; the built-in applet guard keeps controller changes, the software keyboard and pop-ups from freezing |
-| **Cheats** | Two ways: 1) switch the **Mods** page to **Cheats** for `.pchtxt` (multi-section, toggle each) and `.ips/.ips32` under `SD:/switch/seedswap/cheats/<Title ID>/`; press A to toggle, X to write into the game, restart to apply. 2) **Built-in in-game live cheat engine** (libinject Hub + Cheat Engine): automatically installed for every 64-bit game launched through a host; press `L + Down` in-game to open the Hub, then scan/filter/edit memory values with a numeric keypad. The top row of **Mods → Cheats** toggles it on/off (A) and cycles the open hotkey presets (X): `L + Down`, `ZL + Down`, `ZL + ZR`, `L + R + Down`, `L + R` |
+| **Cheats** | Two ways: 1) switch the **Mods** page to **Cheats** for `.pchtxt` (multi-section, toggle each), `.ips/.ips32`, and `.sfce` live Cheat Engine configs (saved in-game, multi-select entries, auto-applied on game start) under `SD:/switch/seedswap/cheats/<Title ID>/`; press A to toggle, X to write into the game, restart to apply. 2) **Built-in in-game live cheat engine** (libinject Hub + Cheat Engine): automatically installed for every 64-bit game launched through a host; press `L + Down` in-game to open the Hub, then scan/filter/edit memory values with a numeric keypad. The top row of **Mods → Cheats** toggles it on/off (A) and cycles the open hotkey presets (X): `L + Down`, `ZL + Down`, `ZL + ZR`, `L + R + Down`, `L + R` |
 | **Saves** | The **Saves** page backs up and restores each game's save, with an automatic extra backup before overwriting |
 | **Home page tools** | Manage Home menu entries, hide/restore update prompts, repair broken entries |
 | **File manager** | Touch-driven copy, move, paste, create folder and delete across SD card and USB drives |
