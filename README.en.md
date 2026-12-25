@@ -1,4 +1,4 @@
-# SeedFusion v1.1.0
+# SeedFusion v1.1.1
 
 **作者 / Author: Yunwo**
 

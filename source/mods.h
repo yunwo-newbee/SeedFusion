@@ -57,6 +57,7 @@ bool mods_set_on(const char *game_dir, const char *name, bool on);
 bool mods_cheat_save(const char *game_dir, const char *name, const bool *sel, int n);
 bool mods_sfce_save(const char *dir, const char *name, const bool *sel, int n);
 bool mods_sfce_rename(const char *dir, const char *name, int idx, const char *newname);
+bool mods_sfce_delete(const char *dir, const char *name, int idx);
 void mods_update_pending(ModSet *set);
 bool mods_apply(const char *folder, const char *game_dir, uint64_t title_id, const ModSet *set, ProgressFn cb,
                 ModResult *res, char *err, size_t errn);

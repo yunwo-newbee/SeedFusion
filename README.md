@@ -1,4 +1,4 @@
-# SeedFusion v1.1.0
+# SeedFusion v1.1.1
 
 **English: [README.en.md](README.en.md)**
 

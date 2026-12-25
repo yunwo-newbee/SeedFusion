@@ -61,7 +61,7 @@ typedef enum {
     ACT_NONE, ACT_SWITCH, ACT_BACKUP, ACT_RESTORE, ACT_COMPAT, ACT_COMPAT_REVERT, ACT_DLC_ADD, ACT_DLC_REMOVE, ACT_CONVERT,
     ACT_DELETE_DUMPS, ACT_SET_USER, ACT_ADD_HOST, ACT_REMOVE_HOST, ACT_MOVE, ACT_HOME_ADD, ACT_HOME_REMOVE, ACT_HOME_MOVE,
     ACT_HOME_CLEAN, ACT_HOME_DLC, ACT_HOME_UPDATE_PROMPT, ACT_HOME_RESTORE_LIST, ACT_HOME_REPAIR, ACT_MODS_APPLY,
-    ACT_DELETE_GAME, ACT_ADOPT, ACT_LINK, ACT_USB_OUT, ACT_USB_IN, ACT_USB_PLAY
+    ACT_DELETE_GAME, ACT_ADOPT, ACT_LINK, ACT_USB_OUT, ACT_USB_IN, ACT_USB_PLAY, ACT_CHEAT_DELETE
 } Action;
 
 
@@ -459,8 +459,8 @@ static const KaihenTitle *row_kaihen(int game) {
     return game >= U.mod_kbase && game - U.mod_kbase < U.ktitle_count ? &U.ktitles[game - U.mod_kbase] : NULL;
 }
 static const Game *row_game(int game) { return row_kaihen(game) ? &U.kgames[game - U.mod_kbase] : &U.lib.games[game]; }
-// SFCE files live under the host program id, so the cheat row can hang off the edition entry instead of the game
-// actually running in that host. Show the content game's icon/name for those rows.
+// SFCE files live under the running content game's title id; rows normally already belong to that content game.
+// If an older entry still points at a host id, show the content game's icon/name for those rows.
 static const Game *row_icon_game(const Game *g, const ModInfo *m) {
     if (!g || g->builtin || !m || !m->is_cheat || !g->title_id) return g;
     uint64_t base = g->title_id & ~0xFFFull;
@@ -1138,6 +1138,10 @@ static void draw_dialog(void) {
             bx -= 28 + xw;
             hit_add((Rect){bx - 12, by - 10, xw + 24, 44}, BTN_X);
             hint(bx, by, "X", "重命名");
+            int dw = hint_w("-", "删除");
+            bx -= 28 + dw;
+            hit_add((Rect){bx - 12, by - 10, dw + 24, 44}, BTN_MINUS);
+            hint(bx, by, "-", "删除");
         }
         int aw = hint_w("A", "切换");
         bx -= 28 + aw;
@@ -1245,6 +1249,7 @@ static void draw_dialog(void) {
                        : U.act == ACT_HOME_RESTORE_LIST ? "撤销"
                        : U.act == ACT_HOME_REPAIR ? "修复"
                        : U.act == ACT_DELETE_DUMPS || U.act == ACT_DELETE_GAME || U.act == ACT_HOME_CLEAN ? "删除"
+                       : U.act == ACT_CHEAT_DELETE ? "删除"
                        : U.act == ACT_SET_USER ? "选择"
                        : U.act == ACT_USB_OUT ? "传过去" : U.act == ACT_USB_IN ? "搬回来"
                        : U.act == ACT_USB_PLAY ? "准备"
@@ -1294,6 +1299,7 @@ static void redraw(void);
 static const char *when_text(void);
 static const char *when_text_for(bool hosted);
 static bool progress_cb(float frac, const char *text);
+static void load_mods(void);
 
 #ifndef ADD_TO_HOME
 #define ADD_TO_HOME 1
@@ -1656,6 +1662,45 @@ static void run_action(void) {
     char err[400] = {0};
     Library *L = &U.lib;
     switch (U.act) {
+    case ACT_CHEAT_DELETE: {
+        int game = U.cheat_dlg_game, mod = U.cheat_dlg_mod, sel = U.cheat_dlg_sel;
+        char root[320] = "", file[128] = "", cname[96] = "";
+        if (game >= 0 && game < U.mod_set_count && mod >= 0 && mod < U.mod_sets[game].count) {
+            ModInfo *m = &U.mod_sets[game].mods[mod];
+            snprintf(root, sizeof(root), "%s", m->root);
+            snprintf(file, sizeof(file), "%s", m->name);
+            if (sel >= 0 && sel < m->cheat_count) snprintf(cname, sizeof(cname), "%s", m->cheats[sel].name);
+        }
+        if (!file[0] || !mods_sfce_delete(root, file, sel)) {
+            message(C_BAD, "未删除", "无法删除金手指。");
+            break;
+        }
+        U.mods_loaded = false;
+        load_mods();
+        U.dlg = DLG_NONE;
+        int found_mod = -1;
+        if (game >= 0 && game < U.mod_set_count) {
+            for (int k = 0; k < U.mod_sets[game].count; k++)
+                if (!strcmp(U.mod_sets[game].mods[k].name, file)) { found_mod = k; break; }
+        }
+        if (found_mod >= 0) {
+            ModInfo *m = &U.mod_sets[game].mods[found_mod];
+            if (m->is_sfce && m->cheat_count > 0) {
+                U.cheat_dlg_game = game;
+                U.cheat_dlg_mod = found_mod;
+                U.cheat_dlg_sel = sel < m->cheat_count ? sel : m->cheat_count - 1;
+                if (U.cheat_dlg_sel < 0) U.cheat_dlg_sel = 0;
+                U.cheat_dlg_top = U.cheat_dlg_sel >= HOST_ROWS ? U.cheat_dlg_sel - HOST_ROWS + 1 : 0;
+                for (int i = 0; i < m->cheat_count && i < CHEAT_MAX_SECTIONS; i++) U.cheat_dlg_on[i] = m->cheats[i].on;
+                U.dlg = DLG_CHEATS;
+                U.dlg_color = C_ACCENT;
+                snprintf(U.dlg_title, sizeof(U.dlg_title), "金手指内容");
+                break;
+            }
+        }
+        message(C_ACCENT, "已删除金手指", "已删除“%s”。", cname[0] ? cname : "该条目");
+        break;
+    }
     case ACT_SWITCH: {
         Game *to = &L->games[U.act_arg];
         char name[128];
@@ -5001,6 +5046,19 @@ static void cheat_dlg_rename(void) {
     snprintf(m->cheats[i].name, sizeof(m->cheats[i].name), "%s", out);
 }
 
+static void cheat_dlg_delete_ask(void) {
+    ModInfo *m = cheat_dlg_cur();
+    int cnt = cheat_dlg_count();
+    if (!m || !m->is_sfce || !cnt) return;
+    if (U.cheat_dlg_sel < 0 || U.cheat_dlg_sel >= cnt) return;
+    U.act = ACT_CHEAT_DELETE;
+    U.dlg = DLG_CONFIRM;
+    U.dlg_color = C_WARN;
+    snprintf(U.dlg_title, sizeof(U.dlg_title), "删除金手指？");
+    snprintf(U.dlg_body, sizeof(U.dlg_body),
+             "将删除“%s”及其全部记录，其它金手指保留。\n\n按 A 删除，B 取消。", m->cheats[U.cheat_dlg_sel].name);
+}
+
 static void mods_toggle(void) {
     int count = mod_view_count();
     if (!count) return;
@@ -5502,6 +5560,7 @@ bool ui_input(uint64_t b) {
         if (b & BTN_A) cheat_dlg_toggle();
         else if (b & BTN_Y) cheat_dlg_toggle_all();
         else if (b & BTN_X) cheat_dlg_rename();
+        else if (b & BTN_MINUS) cheat_dlg_delete_ask();
         else if (b & BTN_B) {
             U.dlg = DLG_NONE;
             U.mods_loaded = false;

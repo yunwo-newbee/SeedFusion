@@ -1022,6 +1022,91 @@ bool mods_sfce_rename(const char *dir, const char *name, int idx, const char *ne
     return ok;
 }
 
+bool mods_sfce_delete(const char *dir, const char *name, int idx) {
+    if (!dir || !name || idx < 0) return false;
+    char path[PATH_LEN];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    void *d = NULL;
+    size_t dn = 0;
+    if (!read_blob(VFS_SD, path, PATCH_MAX, &d, &dn)) return false;
+    const char *src = d;
+    int next_sec = 0, grp_sec = -1;
+    bool in_group = false, found = false, ended = false;
+    int mode = 0;
+    size_t hdr_ls = 0, del_ls = 0, del_le = 0;
+    size_t i = 0;
+    while (i < dn) {
+        size_t ls = i;
+        while (i < dn && src[i] != '\n') i++;
+        size_t le = i;
+        if (i < dn) i++;
+        size_t ts = ls, te = le;
+        while (ts < te && (src[ts] == ' ' || src[ts] == '\t')) ts++;
+        while (te > ts && (src[te - 1] == '\r' || src[te - 1] == ' ' || src[te - 1] == '\t')) te--;
+        if (te - ts >= 2 && src[ts] == '[' && src[te - 1] == ']') {
+            if (found && mode == 1) {
+                del_le = ls;
+                ended = true;
+                break;
+            }
+            in_group = true;
+            grp_sec = -1;
+            hdr_ls = ls;
+            continue;
+        }
+        if (!(te - ts >= 2 && src[ts] == 'W' && src[ts + 1] == '|')) continue;
+        if (in_group) {
+            if (grp_sec < 0) grp_sec = next_sec++;
+            if (!found && grp_sec == idx) {
+                found = true;
+                mode = 1;
+                del_ls = hdr_ls;
+                del_le = i;
+            }
+        } else {
+            int s = next_sec++;
+            if (!found && s == idx) {
+                found = true;
+                mode = 2;
+                del_ls = ls;
+                del_le = i;
+                break;
+            }
+        }
+    }
+    if (!found) {
+        free(d);
+        return false;
+    }
+    if (mode == 1 && !ended) del_le = dn;
+    char *out = malloc(dn + 2);
+    if (!out) {
+        free(d);
+        return false;
+    }
+    size_t o = 0;
+    for (size_t k = 0; k < del_ls; k++) out[o++] = src[k];
+    for (size_t k = del_le; k < dn; k++) out[o++] = src[k];
+    out[o] = 0;
+    free(d);
+    bool any = false;
+    for (size_t k = 0; k + 1 < o;) {
+        size_t ls = k;
+        while (k < o && out[k] != '\n') k++;
+        size_t ts = ls;
+        while (ts < k && (out[ts] == ' ' || out[ts] == '\t')) ts++;
+        if (ts + 1 < k && out[ts] == 'W' && out[ts + 1] == '|') any = true;
+        if (k < o) k++;
+    }
+    if (!any) {
+        free(out);
+        return vfs_delete(VFS_SD, path) == 0;
+    }
+    bool ok = write_text(VFS_SD, path, out);
+    free(out);
+    return ok;
+}
+
 bool mods_built_in(const char *game_dir) {
     char *ini = ini_read(game_dir);
     char a[16] = "", h[8] = "", c[8] = "";
