@@ -3,7 +3,7 @@ $(error "Please set DEVKITPRO in your environment")
 endif
 
 TARGET := SeedFusion
-APP_VERSION := 1.1.1
+APP_VERSION := 1.1.2
 VERSION := 1.13.0
 ADD_TO_HOME := 1
 EDITION_HOSTS := 0

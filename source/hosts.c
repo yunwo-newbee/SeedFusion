@@ -637,6 +637,29 @@ bool exefs_read_npdm(const char *path, uint8_t **npdm, size_t *n) {
     return true;
 }
 
+bool exefs_main_bid(const char *path, char out[17]) {
+    if (out) out[0] = 0;
+    if (!path || !out) return false;
+    VfsFile *f = vfs_open(VFS_SD, path, false);
+    if (!f) return false;
+    Pfs x;
+    int i = pfs_open(f, &x) ? pfs_find(&x, "main") : -1;
+    uint8_t hdr[0x60];
+    size_t got = 0;
+    bool ok = i >= 0 && x.e[i].size >= (int64_t)sizeof(hdr) &&
+              vfs_read(f, (int64_t)x.e[i].offset, hdr, sizeof(hdr), &got) == 0 &&
+              got == sizeof(hdr);
+    vfs_close(f);
+    if (!ok) return false;
+    static const char hex[] = "0123456789abcdef";
+    for (int k = 0; k < 8; k++) {
+        out[k * 2] = hex[hdr[0x40 + k] >> 4];
+        out[k * 2 + 1] = hex[hdr[0x40 + k] & 15];
+    }
+    out[16] = 0;
+    return true;
+}
+
 unsigned exefs_module_slots(const char *path) {
     VfsFile *f = vfs_open(VFS_SD, path, false);
     if (!f) return 0x3ff;

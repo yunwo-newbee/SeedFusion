@@ -1,5 +1,18 @@
 # 更新日志 / Changelog
 
+## v1.1.2 (2026-12-27) — Native .txt 金手指（Atmosphère/Lichii）、中文显示与金手指/overlay 卡顿修复
+
+- **新增 Native `.txt` 金手指解析**：支持 Atmosphère / Lichii 风格 `.txt`（Load/Store、寄存器运算、条件、按键条件等），文件放在 `SD:/switch/seedswap/cheats/<内容TID>/<BID>.txt`（与 SFCE 同目录，大小写不敏感）；只读 `seedswap/cheats`，不扫描 `/atmosphere/contents`、`/nx2-flow`。启动时所有条目强制关闭，进游戏后手动开启才写入。
+- **游戏内中文显示**：overlay 改用 18×18 2-bit 点阵中文字库（放 `.data`，避免撑爆可执行镜像），中文条目名称/提示可正常显示，同时保持塞尔达（Switch 2 NUP）正常启动不崩。
+- **Switch 2 主模块基址定位修复**：主模块代码区为 execute-only（`p4`，`prevent_code_reads`）映射，改用“代码补丁偏移是否落在可执行内存区间”判定基址，不再因为读代码失败误选堆区假基址；卢比/弹药/魔法等指针类金手指在《塞尔达传说：时之笛》实测生效。
+- **彻底修复游戏内卡顿**：
+  - 关闭 overlay/插件写 SD 卡日志（不再生成 `libinject-diag.log` / 周期性诊断日志，日志仅留在内存 Console）；
+  - `state.ini` 内容 TID/BID 每个游戏只解析一次并缓存，不再每 120 帧跨进程读 SD；
+  - 停止每 6 帧轮询 kaihen-overlay IPC 与失败重连；
+  - 基址确定后停止周期性模块/符号表重扫；移除按键诊断 SD 写入；CE 监视项解析降频。
+- **CE/SFCE 体验修复**：未命名条目默认 `unnamed` 可直接 `add`（配合 `watch all` 保存候选链）；长行 `del` 按钮换行不再被裁切；内容游戏目录隔离；默认关闭不自动套用；`watch all` + `delete broken` 标准筛选流程文档化（见 `docs/CHEAT_GUIDE.md` 与 Release 说明）。
+- **发布附件仍为 3 个**：`SeedFusion-v1.1.2.zip`（`switch/SeedFusion.nro` + `kaihen/plugins/libinject-plugin/libinject-plugin.nso`，带 SD 路径）、`kaiHEN-20261219.1-nx2fork-main.zip`（USB 插件双 main）、`SeedFusion-PC-Converter-v1.6.zip`（PC 转换器独立版，不含 `prod.keys`）。
+
 ## v1.1.1 (2026-12-26) — 金手指 SFCE 稳定化、每行标签/重命名、删除金手指与指针扫描增强
 
 - **Pointer scan（指针扫描）增强**：以运行时模块真实结束地址作为扫描边界，支持识别超过 64MB 的锚点偏移（例如 `mod1+0x7b97458` 这类大偏移不再漏掉）；每一级深度都会完整扫描所有可读非执行区域，模块区间不再混入候选 RW 区域；候选节点增加哈希去重、堆排序和 4 字节对齐过滤；每个锚点最多保留 2 条链，总链上限提高到 16；结果列表显示断链状态（`P <chain broken> = ??`），重开游戏后可清楚看到哪些链失效。

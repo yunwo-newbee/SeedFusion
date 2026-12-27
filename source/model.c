@@ -430,6 +430,12 @@ static bool write_state(const Library *L, uint64_t forget) {
     for (int i = 0; i < L->hs.count && k < sizeof(st); i++)
         if (L->hs.list[i].id != SEEDSOW_TITLE && L->hs.list[i].active_id[0])
             k += (size_t)snprintf(st + k, sizeof(st) - k, "active.%s=%s\n", L->hs.list[i].hex, L->hs.list[i].active_id);
+    char cur_bid[17] = "";
+    if (L->host_chosen) {
+        char bx[256];
+        snprintf(bx, sizeof(bx), "%s/exefs.nsp", L->hs.list[L->host].dir);
+        if (!exefs_main_bid(bx, cur_bid)) cur_bid[0] = 0;
+    }
     for (const char *p = old; p && *p && k < sizeof(st);) {
         const char *eol = strchr(p, '\n');
         size_t len = eol ? (size_t)(eol - p) : strlen(p);
@@ -440,8 +446,19 @@ static bool write_state(const Library *L, uint64_t forget) {
         uint64_t id = hex[0] ? strtoull(hex, &end, 16) : 0;
         if (id && end == hex + 16 && id != forget && hosts_find(&L->hs, id) < 0)
             k += (size_t)snprintf(st + k, sizeof(st) - k, "%.*s\n", (int)len, p);
+        else if (len > 20 && len < 48 && !strncmp(p, "bid.", 4) && p[20] == '=') {
+            char bhex[17] = "";
+            memcpy(bhex, p + 4, 16);
+            char *bend = NULL;
+            uint64_t bh = strtoull(bhex, &bend, 16);
+            uint64_t cur_host = L->host_chosen ? L->hs.list[L->host].id : 0;
+            if (bh && bend == bhex + 16 && !(cur_host && bh == cur_host && cur_bid[0]))
+                k += (size_t)snprintf(st + k, sizeof(st) - k, "%.*s\n", (int)len, p);
+        }
         p = eol ? eol + 1 : NULL;
     }
+    if (cur_bid[0] && k < sizeof(st))
+        k += (size_t)snprintf(st + k, sizeof(st) - k, "bid.%s=%s\n", L->hs.list[L->host].hex, cur_bid);
     free(old);
     if (k < sizeof(st) && L->host_chosen) k += (size_t)snprintf(st + k, sizeof(st) - k, "host=%s\n", L->hs.list[L->host].hex);
     if (k < sizeof(st)) snprintf(st + k, sizeof(st) - k, "changed=%s\nby=SeedSwap\n", when);
