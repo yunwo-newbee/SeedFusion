@@ -558,6 +558,19 @@ static bool cheat_read(const char *path, const char *name, ModInfo *m, bool keep
     return true;
 }
 
+/* SeedFusion's in-game Cheat Engine always reads ce-slotN.sfce inside each
+ * game's own cheats/<title-id>/ folder. An earlier test build renamed files to
+ * ce-slotN-<title-id>.sfce; rename those back so the slot is readable again. */
+static int sfce_tid_slot(const char *name) {
+    if (!name || strncasecmp(name, "ce-slot", 7) || name[7] < '1' || name[7] > '4' || name[8] != '-') return 0;
+    for (int i = 0; i < 16; i++) {
+        char c = name[9 + i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return 0;
+    }
+    if (strcasecmp(name + 25, ".sfce")) return 0;
+    return name[7] - '0';
+}
+
 static void scan_cheats(uint64_t tid, const char *off, const char *applied, const char *cheat_on, ModSet *out) {
     char dir[96];
     if (!cheat_dir(tid, dir, sizeof(dir))) return;
@@ -570,14 +583,28 @@ static void scan_cheats(uint64_t tid, const char *off, const char *applied, cons
             !(is_patch(e[i].name) || !strcasecmp(ext(e[i].name), ".sfce")) ||
             strchr(e[i].name, ':') || strlen(e[i].name) >= 64)
             continue;
+        const char *fname = e[i].name;
+        int tslot = sfce_tid_slot(fname);
+        if (tslot > 0) {
+            char legacy[32];
+            snprintf(legacy, sizeof(legacy), "ce-slot%d.sfce", tslot);
+            char op[PATH_LEN], np[PATH_LEN];
+            snprintf(op, sizeof(op), "%s/%s", dir, fname);
+            snprintf(np, sizeof(np), "%s/%s", dir, legacy);
+            if (!exists(np, false, NULL) && vfs_rename(VFS_SD, op, np) == 0) {
+                fname = legacy;
+            } else if (exists(np, false, NULL)) {
+                continue; // legacy slot already exists: skip the stale duplicate row
+            }
+        }
         if (!grow(&out->mods, &out->cap, out->count + 1, sizeof(ModInfo))) break;
         ModInfo *m = &out->mods[out->count++];
         memset(m, 0, sizeof(*m));
-        snprintf(m->name, sizeof(m->name), "%s", e[i].name);
+        snprintf(m->name, sizeof(m->name), "%s", fname);
         snprintf(m->root, sizeof(m->root), "%s", dir);
         m->is_cheat = true;
         char p[PATH_LEN];
-        snprintf(p, sizeof(p), "%s/%s", dir, e[i].name);
+        snprintf(p, sizeof(p), "%s/%s", dir, fname);
         cheat_read(p, m->name, m, false);
         if (m->is_pchtxt && m->cheat_count > 0) {
             if (!m->is_sfce) {
@@ -1847,6 +1874,57 @@ typedef struct {
     bool used;
 } LoadedPatch;
 
+/* A code mod (IPS32) may fill the padding after a module's code, exactly where a SeedFusion fix placed its
+ * hook stub (e.g. the sdk startup-logo / version-number fixes in Fire Emblem: Fortune's Weave). The mod's
+ * own code then overwrites the stub while the hooked function still branches into it, so the game closes at
+ * startup. Before applying such a patch, restore the original instruction at every hooked function whose
+ * stub lies inside a patch record; the stand-in module still closes the startup logo for the host. */
+static bool patch_writes(const IpsPatch *p, uint32_t lo, uint32_t hi) {
+    for (int i = 0; i < p->count; i++) {
+        const IpsRecord *r = &p->rec[i];
+        uint64_t a = r->offset < 0x100 ? 0 : (uint64_t)r->offset - 0x100, b = a + r->size;
+        if (a < hi && b > lo) return true;
+    }
+    return false;
+}
+
+static void restore_overwritten_fix_stubs(NsoImage *nso, const LoadedPatch *lp, int nlp, const char *module) {
+    uint32_t sz = nso->size[0];
+    if (sz < 0x2000 || sz > nso->image_size) return;
+    for (uint32_t at = 0; at + 4 <= sz; at += 4) {
+        uint32_t w = rd32(nso->image + at);
+        if ((w & 0xFC000000u) != 0x14000000u && (w & 0xFC000000u) != 0x94000000u) continue;
+        int64_t off = (int64_t)(w & 0x3FFFFFFu);
+        if (off & 0x2000000) off -= (int64_t)1 << 26;
+        int64_t t64 = (int64_t)at + off * 4;
+        if (t64 < (int64_t)sz - 0x1000 || t64 >= (int64_t)sz || (t64 & 3)) continue;
+        uint32_t t = (uint32_t)t64;
+        int back = -1;
+        for (int j = 1; j < 0x80; j++) {
+            uint32_t b_at = t + 4u * (uint32_t)j;
+            if (b_at + 4 > sz) break;
+            uint32_t bw = rd32(nso->image + b_at);
+            if ((bw & 0xFC000000u) != 0x14000000u && (bw & 0xFC000000u) != 0x94000000u) continue;
+            int64_t bo = (int64_t)(bw & 0x3FFFFFFu);
+            if (bo & 0x2000000) bo -= (int64_t)1 << 26;
+            if ((int64_t)b_at + bo * 4 == (int64_t)at + 4) {
+                back = j;
+                break;
+            }
+        }
+        if (back < 1) continue;
+        uint32_t end = t + 4u * (uint32_t)back + 4;
+        bool hit = false;
+        for (int i = 0; i < nlp && !hit; i++)
+            if (!memcmp(nso->build_id, lp[i].id, 32) || !strcmp(lp[i].module, module))
+                hit = patch_writes(&lp[i].patch, t, end);
+        if (!hit) continue;
+        uint32_t orig = rd32(nso->image + t + 4u * (uint32_t)(back - 1));
+        wr32(nso->image + at, orig);
+        app_log("mods: %s: fixed hook at %#x overlapped by the mod; original instruction restored", module, at);
+    }
+}
+
 static bool module_list_has(const char *list, const char *name) {
     size_t n = strlen(name);
     for (const char *p = list; p && *p;) {
@@ -2009,6 +2087,7 @@ static bool code_apply(const char *exefs_path, const char *game_dir, FileList *m
             goto out;
         }
         unsigned mask = 0, grown = 0;
+        if (!strcmp(pf->name, "sdk")) restore_overwritten_fix_stubs(&nso, lp, nlp, pf->name);
         for (int i = 0; i < nlp; i++) {
             if (memcmp(nso.build_id, lp[i].id, 32) && strcmp(lp[i].module, pf->name)) continue;
             char e2[120];

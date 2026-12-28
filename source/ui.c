@@ -459,10 +459,12 @@ static const KaihenTitle *row_kaihen(int game) {
     return game >= U.mod_kbase && game - U.mod_kbase < U.ktitle_count ? &U.ktitles[game - U.mod_kbase] : NULL;
 }
 static const Game *row_game(int game) { return row_kaihen(game) ? &U.kgames[game - U.mod_kbase] : &U.lib.games[game]; }
-// SFCE files live under the running content game's title id; rows normally already belong to that content game.
-// If an older entry still points at a host id, show the content game's icon/name for those rows.
+// SFCE files live under their own content game's cheats/<title-id>/ folder, so the
+// list row's game already carries the right name/icon. Older builds remapped
+// host-id rows to the currently active content game, which made a host game's
+// own slot (e.g. Zelda under 0400486024dec000) show up as the launched game.
 static const Game *row_icon_game(const Game *g, const ModInfo *m) {
-    if (!g || g->builtin || !m || !m->is_cheat || !g->title_id) return g;
+    if (!g || g->builtin || !m || !m->is_cheat || !g->title_id || m->is_sfce) return g;
     uint64_t base = g->title_id & ~0xFFFull;
     Library *L = &U.lib;
     for (int hi = 0; hi < L->hs.count; hi++) {
@@ -708,8 +710,8 @@ static void host_line(int i, char *out, size_t n) {
                           : h->edition == EDITION_STUCK ? "  \xe2\x80\xa2  该游戏不会启动"
                                                         : "";
     snprintf(out, n, "%s%s%s%s%s", game, lib_host_gone(h->id) ? "  \xe2\x80\xa2  不在主机上" : "", edition,
-             !h->klfs ? (L->hs.klfs_on ? "  \\xe2\\x80\\xa2  需要更新的 kaiHEN" : "  \\xe2\\x80\\xa2  需要 kaiHEN 的 LayeredFS") : "",
-             L->play_user_set && !h->user_save ? "  \\xe2\\x80\\xa2  游玩用户尚无存档" : "");
+             !h->klfs ? (L->hs.klfs_on ? "  \xe2\x80\xa2  需要更新的 kaiHEN" : "  \xe2\x80\xa2  需要 kaiHEN 的 LayeredFS") : "",
+             L->play_user_set && !h->user_save ? "  \xe2\x80\xa2  游玩用户尚无存档" : "");
 }
 
 static bool home_code_only(const HomeInstall *h);
@@ -799,7 +801,8 @@ static void draw_dialog(void) {
                : U.dlg == DLG_UPDATE ? update_notes_h() + 40
                : text_h(FONT_BODY, w - pad * 2, U.dlg_body);
     if (body_h > 400 && U.dlg != DLG_USERS && U.dlg != DLG_HOME_ACTION) body_h = 400;
-    int h = pad + 44 + body_h + (U.dlg == DLG_PROGRESS ? 24 : 100);
+    int h = pad + 44 + body_h + (U.dlg == DLG_PROGRESS ? 24 : 100) +
+            (U.dlg == DLG_CONFIRM && U.act == ACT_HOME_ADD ? 64 : 0);
     Rect r = {(SCREEN_W - w) / 2, (SCREEN_H - h) / 2, w, h};
     g_dlg_rect = r;
     gfx_round((Rect){r.x - 1, r.y - 1, r.w + 2, r.h + 2}, 20, RGBA(255, 255, 255, 28));
@@ -1204,8 +1207,8 @@ static void draw_dialog(void) {
             gfx_text_ellipsis(FONT_BODY_BOLD, row.x + 16, row.y + 4, row.w - 200, off ? C_FAINT : C_TEXT, u->name);
             char sub[200];
             snprintf(sub, sizeof(sub), "%.8s\xe2\x80\xa6%s%s%s", u->hex, u->hex + 24,
-                     u->exploit ? "  \\xe2\\x80\\xa2  含漏洞存档" : "",
-                     u->no_save && !u->exploit ? "  \\xe2\\x80\\xa2  尚无存档" : "");
+                     u->exploit ? "  \xe2\x80\xa2  含漏洞存档" : "",
+                     u->no_save && !u->exploit ? "  \xe2\x80\xa2  尚无存档" : "");
             gfx_text_ellipsis(FONT_SMALL, row.x + 16, row.y + row.h - 24, row.w - 32, C_DIM, sub);
             const char *tag = u->play ? "游玩用户" : u->exploit ? "拒绝" : u->kept_out ? "已排除" : NULL;
             if (tag) {
@@ -1265,25 +1268,24 @@ static void draw_dialog(void) {
         action_button(ok_btn, "A", ok, true, BTN_A);
         bx = no_btn.x - 16;
         if (U.act == ACT_HOME_ADD) {
-            if (U.home_ok[HOME_NAND]) {
-                bx -= 28 + hint_w("A", "机身内存");
-                hint(bx, by + 36, "A", "机身内存");
-            }
+            int ox = r.x + pad;
+            const int oy = y + body_h + 22;
             if (U.home_ok[HOME_SD]) {
-                bx -= 28 + hint_w("X", "SD 卡");
-                hint(bx, by + 36, "X", "SD 卡");
+                hint(ox, oy, "X", "SD 卡");
+                ox += hint_w("X", "SD 卡") + 36;
             }
+            if (U.home_ok[HOME_NAND]) {
+                hint(ox, oy, "A", "机身内存");
+                ox += hint_w("A", "机身内存") + 36;
+            }
+            const char *lbl = U.home_remove_prompt ? "隐藏提示：开" : "隐藏提示：关";
+            hint(ox, oy, "Y", lbl);
         }
         if (U.act == ACT_DLC_ADD && U.dlc_all_n > 1) {
             char all[32];
             snprintf(all, sizeof(all), "全部添加（%d）", U.dlc_all_n);
             bx -= 28 + hint_w("X", all);
             hint(bx, by, "X", all);
-        }
-        if (U.act == ACT_HOME_ADD) {
-            const char *lbl = U.home_remove_prompt ? "隐藏提示：开" : "隐藏提示：关";
-            bx -= 28 + hint_w("Y", lbl);
-            hint(bx, by, "Y", lbl);
         }
         if (U.act == ACT_DELETE_GAME && U.del_saves_offer) {
             bx -= 28 + hint_w("X", "连同存档删除");
@@ -1387,7 +1389,7 @@ static void hide_notice(const HomeInstall *res, char *out, size_t n) {
         snprintf(out, n, " 其更新提示已隐藏。");
     } else {
         app_log("ERROR HOME: the update notice of %016llx is not hidden: %s", (unsigned long long)res->app_id, e2);
-        snprintf(out, n, "\\n\\n其更新提示未能隐藏：%s", e2);
+        snprintf(out, n, "\n\n其更新提示未能隐藏：%s", e2);
     }
 }
 
@@ -1495,7 +1497,7 @@ static bool home_to_library(bool unhosted, bool *converted, char *warn, size_t w
     bool planned = convert_plan(L, src, home_update_path(), U.keys_path, &U.plan, err, sizeof(err));
     if (!planned) {
         if (have) return true;
-        message(C_BAD, "未能添加", "未能将游戏加入库中：%s\\n\\n%s", err, tail);
+        message(C_BAD, "未能添加", "未能将游戏加入库中：%s\n\n%s", err, tail);
         return false;
     }
     int pi = plan_preferred_program(&U.plan, U.home.app_id);
@@ -1518,7 +1520,7 @@ static bool home_to_library(bool unhosted, bool *converted, char *warn, size_t w
     bool ok = !why && convert_run(L, &U.plan, pi, false, U.keys_path, step_progress, &cres, err, sizeof(err));
     reload();
     if (!ok)
-        message(C_BAD, "未能添加", "未能将游戏加入库中：%s\\n\\n%s", why ? why : err, tail);
+        message(C_BAD, "未能添加", "未能将游戏加入库中：%s\n\n%s", why ? why : err, tail);
     else if (warn && warn_n && cres.warnings[0])
         snprintf(warn, warn_n, "\n\n%s", cres.warnings);
     *converted = ok;
@@ -1536,13 +1538,13 @@ static void home_add_ownhost(const HomeTarget *t) {
     plat_keep_awake(true);
     const char *why = home_nup_blocker(app);
     if (why) {
-        message(C_BAD, "未能添加", "%s\\n\\n未做任何更改。", why);
+        message(C_BAD, "未能添加", "%s\n\n未做任何更改。", why);
         goto out;
     }
     bool unhosted = hosts_find(&L->hs, app) >= 0;
     if (!home_unhost(app, err, sizeof(err))) {
         reload();
-        message(C_BAD, "未能添加", "无法把它的文件从原宿主移回库中：%s\\n\\n主页上不会放任何东西。", err);
+        message(C_BAD, "未能添加", "无法把它的文件从原宿主移回库中：%s\n\n主页上不会放任何东西。", err);
         goto out;
     }
     reload();
@@ -1555,8 +1557,8 @@ static void home_add_ownhost(const HomeTarget *t) {
     if (!home_install(U.home_base, home_update_path(), U.keys_path, t, nup ? NULL : U.hs_icon, nup ? 0 : U.hs_icon_n,
                       step_progress, &res, err, sizeof(err))) {
         message(C_BAD, "未能添加", "无法添加到主页：%s%s%s", err,
-                converted ? "\\n\\n游戏已在库中。" : "",
-                unhosted ? "\\n\\n其文件已从其宿主移回库中。" : "");
+                converted ? "\n\n游戏已在库中。" : "",
+                unhosted ? "\n\n其文件已从其宿主移回库中。" : "");
         goto out;
     }
     char hidden[400];
@@ -1569,7 +1571,7 @@ static void home_add_ownhost(const HomeTarget *t) {
         if (same) lib_load(L);
     } else if (!lib_host_add(L, app, name, err, sizeof(err))) {
         reload();
-        message(C_WARN, "在主页但未就绪", "%s 已在主页，但无法设为宿主：%s\\n\\n请在宿主（-）中把它设为宿主，再把游戏切进去。", name, err);
+        message(C_WARN, "在主页但未就绪", "%s 已在主页，但无法设为宿主：%s\n\n请在宿主（-）中把它设为宿主，再把游戏切进去。", name, err);
         goto out;
     }
     int gi = game_by_title(app);
@@ -1580,7 +1582,7 @@ static void home_add_ownhost(const HomeTarget *t) {
                     "%s 已在主菜单。其文件从 SD 卡的库中运行%s。%s%s%s", name,
                     res.where == HOME_NAND ? "，另有一小部分位于机身内存" : "",
                     home_start_note(), hidden, conv_warn);
-    else message(C_WARN, "在主页但未就绪", "%s 已在主页，但它的文件切不进去：%s\\n\\n请在宿主（-）中选择它，再把游戏切进去。", name, err);
+    else message(C_WARN, "在主页但未就绪", "%s 已在主页，但它的文件切不进去：%s\n\n请在宿主（-）中选择它，再把游戏切进去。", name, err);
 out:
     plat_keep_awake(false);
     home_stub_drop();
@@ -1600,7 +1602,7 @@ static void home_add_full(const HomeTarget *t0) {
     bool unhosted = hosts_find(&L->hs, app) >= 0;
     if (!home_unhost(app, err, sizeof(err))) {
         reload();
-        message(C_BAD, "未能添加", "无法把它的文件从原宿主移回库中：%s\\n\\n主页上不会放任何东西。", err);
+        message(C_BAD, "未能添加", "无法把它的文件从原宿主移回库中：%s\n\n主页上不会放任何东西。", err);
         goto out;
     }
     reload();
@@ -1611,7 +1613,7 @@ static void home_add_full(const HomeTarget *t0) {
         int gi = game_by_title(app);
         if (gi < 0 || !lib_game_files(L, gi, exefs, sizeof(exefs), romfs, sizeof(romfs))) {
             message(C_BAD, "未能添加", "游戏不在库中。%s",
-                    unhosted ? "\\n\\n其文件已从其宿主移回库中。" : "");
+                    unhosted ? "\n\n其文件已从其宿主移回库中。" : "");
             goto out;
         }
         t.exefs = exefs;
@@ -1625,12 +1627,12 @@ static void home_add_full(const HomeTarget *t0) {
     char hidden[400] = "";
     if (ok) hide_notice(&res, hidden, sizeof(hidden));
     reload();
-    if (!ok) message(C_BAD, "未能添加", "%s%s%s", err, converted ? "\\n\\n游戏已在库中。" : "",
-                     unhosted ? "\\n\\n其文件已从其宿主移回库中。" : "");
+    if (!ok) message(C_BAD, "未能添加", "%s%s%s", err, converted ? "\n\n游戏已在库中。" : "",
+                     unhosted ? "\n\n其文件已从其宿主移回库中。" : "");
     else message(conv_warn[0] ? C_WARN : C_ACCENT, "已添加到主页",
-                 "%s 已在主菜单，全部内容位于 %s。%s\\n\\n它在该处拥有独立存档，与 SeedSwap 分开。%s%s%s%s", res.name, home_where_name(res.where), home_start_note(), hidden,
-                 res.icon < 0 ? "\\n\\n使用文件自带图标：新图标未能写入。" : "",
-                 nup ? "\\n\\n库中的副本对此不再需要（在库中按 Y 删除）。" : "", conv_warn);
+                 "%s 已在主菜单，全部内容位于 %s。%s\n\n它在该处拥有独立存档，与 SeedSwap 分开。%s%s%s%s", res.name, home_where_name(res.where), home_start_note(), hidden,
+                 res.icon < 0 ? "\n\n使用文件自带图标：新图标未能写入。" : "",
+                 nup ? "\n\n库中的副本对此不再需要（在库中按 Y 删除）。" : "", conv_warn);
 out:
     plat_keep_awake(false);
     home_stub_drop();
@@ -1646,7 +1648,7 @@ static void home_remove_nup(void) {
     progress_cb(-1, name);
     if (!home_unhost(app, err, sizeof(err))) {
         reload();
-        message(C_BAD, "未能移除", "无法把游戏文件移回库中：%s\\n\\n它仍在主页上。", err);
+        message(C_BAD, "未能移除", "无法把游戏文件移回库中：%s\n\n它仍在主页上。", err);
         return;
     }
     if (!home_remove(app, err, sizeof(err))) {
@@ -1712,7 +1714,7 @@ static void run_action(void) {
         bool backed_up = L->switch_backed_up;
         reload();
         if (ok)
-            message(C_ACCENT, "已切换", "%s 已就绪。%s\\n\\n另一个游戏的存档已保留，切回时可用。%s", name, when_text(), note);
+            message(C_ACCENT, "已切换", "%s 已就绪。%s\n\n另一个游戏的存档已保留，切回时可用。%s", name, when_text(), note);
         else
             message(C_BAD, "切换失败", "%s\n\n%s", err,
                     backed_up ? "存档已先备份（存档页）。" : "未做任何更改。");
@@ -1851,7 +1853,7 @@ static void run_action(void) {
         bool ok = saves_restore(L, U.act_arg, progress_cb, err, sizeof(err));
         reload();
         if (ok) message(C_ACCENT, "已恢复", "存档已恢复。被替换的存档也已另行备份。");
-        else message(C_BAD, "恢复失败", "%s\\n\\n你的存档未被改动。", err);
+        else message(C_BAD, "恢复失败", "%s\n\n你的存档未被改动。", err);
         break;
     }
     case ACT_COMPAT: {
@@ -1864,7 +1866,7 @@ static void run_action(void) {
         CompatInfo info = L->games[U.act_arg].compat;
         reload();
         if (!ok)
-            message(C_BAD, "补丁未应用", "%s\\n\\n%s 未被改动。", err, name);
+            message(C_BAD, "补丁未应用", "%s\n\n%s 未被改动。", err, name);
         else if (info.state == COMPAT_ST_APPLIED)
             message(C_ACCENT, "补丁已应用", "%d 项补丁%s：%s（系统 %s）%s", info.changes,
                     info.changes == 1 ? "" : "es", name, info.version,
@@ -1925,14 +1927,14 @@ static void run_action(void) {
         snprintf(gid, sizeof(gid), "%s", L->games[U.act_arg].id);
         reload();
         if (!ok) {
-            message(C_BAD, "未能添加", "%s\\n\\n%s 未被更改。", err, name);
+            message(C_BAD, "未能添加", "%s\n\n%s 未被更改。", err, name);
             break;
         }
         char body[1100];
         bool warn = res.warning[0] || res.skipped[0];
         if (warn)
             snprintf(body, sizeof(body), "已将 %s 添加到 %s。%s%s%s%s", res.name, name, res.warning[0] ? "\n\n" : "",
-                     res.warning, res.skipped[0] ? "\\n\\n未包含：" : "", res.skipped);
+                     res.warning, res.skipped[0] ? "\n\n未包含：" : "", res.skipped);
         else
             snprintf(body, sizeof(body), "已将 %s 添加到 %s。%s", res.name, name,
                      active ? when_text() : "下次切换到该游戏时生效。");
@@ -1959,7 +1961,7 @@ static void run_action(void) {
         U.act = ACT_DELETE_DUMPS;
         U.dlg_color = warn ? C_WARN : C_ACCENT;
         snprintf(U.dlg_title, sizeof(U.dlg_title), "%s", warn ? "已添加，请注意检查" : "DLC 已添加");
-        snprintf(U.dlg_body, sizeof(U.dlg_body), "%s\\n\\n删除%s 以释放 %s 吗？若稍后要在此更新游戏，请保留%s：其 DLC 会从 %s 重新添加。", body, U.del_n == 1 ? "文件" : "dumps", freed,
+        snprintf(U.dlg_body, sizeof(U.dlg_body), "%s\n\n删除%s 以释放 %s 吗？若稍后要在此更新游戏，请保留%s：其 DLC 会从 %s 重新添加。", body, U.del_n == 1 ? "文件" : "dumps", freed,
                  U.del_n == 1 ? "它" : "它们", U.del_n == 1 ? "该文件" : "这些文件");
         return;
     }
@@ -2111,10 +2113,10 @@ static void run_action(void) {
                                                    err, sizeof(err));
             if (gi < 0) snprintf(err, sizeof(err), "游戏不在库中。");
             reload();
-            if (!ok) message(C_BAD, "DLC 未添加", "%s\\n\\n%s 未被更改。", err, name);
+            if (!ok) message(C_BAD, "DLC 未添加", "%s\n\n%s 未被更改。", err, name);
             else if (res.warning[0] || res.skipped[0])
                 message(C_WARN, "已添加，请注意检查", "已将 %s 添加到 %s。%s%s%s%s", res.name, name,
-                        res.warning[0] ? "\n\n" : "", res.warning, res.skipped[0] ? "\\n\\n未包含：" : "", res.skipped);
+                        res.warning[0] ? "\n\n" : "", res.warning, res.skipped[0] ? "\n\n未包含：" : "", res.skipped);
             else message(C_ACCENT, "DLC 已添加", "已将 %s 添加到 %s。下次启动游戏时生效。", res.name,
                          name);
         } else {
@@ -2122,7 +2124,7 @@ static void run_action(void) {
             int r = home_dlc_add(U.home.app_id, paths, U.home_dlc_n, U.keys_path, false, progress_cb, &in, err,
                                  sizeof(err));
             reload();
-            if (r < 0) message(C_BAD, "DLC 未添加", "%s\\n\\n%s 未被更改。", err, name);
+            if (r < 0) message(C_BAD, "DLC 未添加", "%s\n\n%s 未被更改。", err, name);
             else if (in.beside)
                 message(C_ACCENT, "DLC 已添加", "已将 %d 个 DLC 添加到主页上的 %s。下次启动游戏时生效。", r, name);
             else message(C_ACCENT, "DLC 已添加", "已安装 %d 个 DLC 到 %s。下次启动游戏时生效。", r,
@@ -2168,7 +2170,7 @@ static void run_action(void) {
                      : mods_kaihen_remove(kt.rec, kt.id, err, sizeof(err));
         plat_keep_awake(false);
         reload();
-        if (!ok) message(C_BAD, on ? "模组未拷贝" : "模组未移除", "%s\\n\\nSeedSwap 的副本现在都不在 kaiHEN 目录中。", err);
+        if (!ok) message(C_BAD, on ? "模组未拷贝" : "模组未移除", "%s\n\nSeedSwap 的副本现在都不在 kaiHEN 目录中。", err);
         else if (!on) message(C_ACCENT, "模组已移除", "%s 下次启动起将不带模组运行。", kt.name);
         else {
             char size[32];
@@ -2241,7 +2243,7 @@ static void run_action(void) {
         int gi = find_game(res.id);
         bool active = gi >= 0 && U.lib.games[gi].active;
         snprintf(extra, sizeof(extra), "%s%s%s任天堂补丁：%s。%s%s%s%s", res.fixes[0] ? "修复：" : "", res.fixes,
-                 res.fixes[0] ? ".\n" : "", res.compat, res.dlc[0] ? "\\nDLC：" : "", res.dlc,
+                 res.fixes[0] ? ".\n" : "", res.compat, res.dlc[0] ? "\nDLC：" : "", res.dlc,
                  res.warnings[0] ? "\n\n" : "", res.warnings);
         if (res.replaced) snprintf(place, sizeof(place), "，替换 %s（存档已保留）", res.replaced_version);
         U.del_bytes = 0;
@@ -2266,7 +2268,7 @@ static void run_action(void) {
         U.dlg = DLG_CONFIRM;
         U.act = ACT_DELETE_DUMPS;
         U.dlg_color = C_ACCENT;
-        snprintf(U.dlg_body, sizeof(U.dlg_body), "%s\\n\\n%s\\n\\n删除文件%s 以释放 %s 吗？", head, extra,
+        snprintf(U.dlg_body, sizeof(U.dlg_body), "%s\n\n%s\n\n删除文件%s 以释放 %s 吗？", head, extra,
                  ndel == 1 ? "" : "s", freed);
         return;
     }
@@ -2328,7 +2330,7 @@ static void run_action(void) {
         reload();
         if (ok)
             message(C_ACCENT, "游玩用户已设定", "游戏现在运行于 %s。%s", row.name,
-                    U.lib.play_user_has_save ? "" : "\\n\\n切换游戏前，请先在此用户上启动一次宿主游戏。没有它？在游戏库（-）中选择其他宿主。");
+                    U.lib.play_user_has_save ? "" : "\n\n切换游戏前，请先在此用户上启动一次宿主游戏。没有它？在游戏库（-）中选择其他宿主。");
         else message(C_BAD, "未更改", "%s", err);
         break;
     }
@@ -3140,7 +3142,7 @@ static void library_activate(void) {
     if (!strcmp(g->status, "crashes") || !strcmp(g->status, "broken") || !strcmp(g->status, "partial")) {
         size_t nl = strlen(g->notes);
         bool dot = nl && (g->notes[nl - 1] == '.' || g->notes[nl - 1] == '!');
-        snprintf(warn, sizeof(warn), "%s（%s）。%s%s\\n\\n", g->name,
+        snprintf(warn, sizeof(warn), "%s（%s）。%s%s\n\n", g->name,
                  g->status[0] == 'p' ? "only partly works" : "doesn't work", g->notes, nl && !dot ? "." : "");
     }
     if (lib_host_adds_settings(g, lib_host(L), extra, sizeof(extra)))
@@ -3759,10 +3761,10 @@ static void convert_confirm(int k) {
         older = p->relation == VER_OLDER;
         const char *have = g->version[0] ? g->version : "（版本未知）";
         if (older)
-            snprintf(lib, sizeof(lib), "\\n\\n这比你的 %s 版本旧，存档可能不兼容。", have);
+            snprintf(lib, sizeof(lib), "\n\n这比你的 %s 版本旧，存档可能不兼容。", have);
         else if (p->relation == VER_SAME)
-            snprintf(lib, sizeof(lib), "\\n\\n你已有 %s，将重新构建。", have);
-        else snprintf(lib, sizeof(lib), "\\n\\n这将替换你的 %s，存档会保留。", have);
+            snprintf(lib, sizeof(lib), "\n\n你已有 %s，将重新构建。", have);
+        else snprintf(lib, sizeof(lib), "\n\n这将替换你的 %s，存档会保留。", have);
         if (g->active) snprintf(lib + strlen(lib), sizeof(lib) - strlen(lib), " 已先备份。");
         if (g->dlc && g->dlc[0]) snprintf(lib + strlen(lib), sizeof(lib) - strlen(lib), " 其 DLC 会重新添加。");
     }
@@ -3773,7 +3775,7 @@ static void convert_confirm(int k) {
     snprintf(U.dlg_title, sizeof(U.dlg_title), "%s %s？", p->library >= 0 ? "更新" : "转换", p->name);
     snprintf(U.dlg_body, sizeof(U.dlg_body), "%s，来自 %s%s（%s）。大型游戏需要几分钟。%s%s%s", ver,
              U.plan.base_file, U.plan.has_update && strcmp(U.plan.update_path, U.plan.base_path) ? " 及其更新" : "",
-             size, p->note[0] ? "\\n\\n注意：" : "", p->note, lib);
+             size, p->note[0] ? "\n\n注意：" : "", p->note, lib);
 }
 
 static void hs_icon_clear(void) {
@@ -4040,8 +4042,8 @@ static void home_add_text(void) {
     home_where_line(HOME_SD, convert, sd, sizeof(sd));
     home_where_line(HOME_NAND, convert, nand, sizeof(nand));
     bool direct = U.home_direct[HOME_SD] || U.home_direct[HOME_NAND];
-    snprintf(U.dlg_body, sizeof(U.dlg_body), "将以自带图标放到主页（%s）。仅在 kaiHEN 运行期间启动，并拥有独立存档。%s%s%s\\n\\n%s\\n%s\\n隐藏更新提示（Y）：%s。若非最新更新，可将其开启。", ver, signer, direct || convert ? " 大型游戏添加需要一段时间。" : "",
-             U.home_ours ? "\\n\\nSeedSwap 此前已添加过，再次添加将覆盖原有内容。" : "", sd, nand,
+    snprintf(U.dlg_body, sizeof(U.dlg_body), "将以自带图标放到主页（%s）。仅在 kaiHEN 运行期间启动，并拥有独立存档。%s%s%s\n\n%s\n%s\n隐藏更新提示（Y）：%s。若非最新更新，可将其开启。", ver, signer, direct || convert ? " 大型游戏添加需要一段时间。" : "",
+             U.home_ours ? "\n\nSeedSwap 此前已添加过，再次添加将覆盖原有内容。" : "", sd, nand,
              U.home_remove_prompt ? "on" : "off");
 }
 
@@ -4212,7 +4214,7 @@ static void home_offer_go(void) {
         if (!strcmp(U.home_why[HOME_SD], U.home_why[HOME_NAND]))
             message(C_BAD, "无法添加到主页", "%s", U.home_why[HOME_SD]);
         else
-            message(C_BAD, "无法添加到主页", "SD 卡：%s\\n\\n机身内存：%s", U.home_why[HOME_SD],
+            message(C_BAD, "无法添加到主页", "SD 卡：%s\n\n机身内存：%s", U.home_why[HOME_SD],
                     U.home_why[HOME_NAND]);
         return;
     }
@@ -4330,9 +4332,9 @@ static void home_dlc_offer(void) {
         char size[32];
         fmt_bytes(in.bytes, size, sizeof(size));
         if (in.beside)
-            snprintf(U.dlg_body, sizeof(U.dlg_body), "将 %d 个 DLC（%s）添加到主页上的游戏。其文件放入 SD 卡上 kaiHEN 的目录。从主页移除游戏时也会一并移除。%s%s", r, size, newer[0] ? "\\n\\n未包含：" : "", newer);
+            snprintf(U.dlg_body, sizeof(U.dlg_body), "将 %d 个 DLC（%s）添加到主页上的游戏。其文件放入 SD 卡上 kaiHEN 的目录。从主页移除游戏时也会一并移除。%s%s", r, size, newer[0] ? "\n\n未包含：" : "", newer);
         else
-            snprintf(U.dlg_body, sizeof(U.dlg_body), "随游戏安装 %d 个 DLC（%s）%s。从主页移除游戏时也会一并移除。%s%s", r, size, home_where_name(h->where), newer[0] ? "\\n\\n未包含：" : "", newer);
+            snprintf(U.dlg_body, sizeof(U.dlg_body), "随游戏安装 %d 个 DLC（%s）%s。从主页移除游戏时也会一并移除。%s%s", r, size, home_where_name(h->where), newer[0] ? "\n\n未包含：" : "", newer);
     }
     U.act = ACT_HOME_DLC;
     U.dlg = DLG_CONFIRM;
@@ -4399,7 +4401,7 @@ static void home_clean_open(void) {
     else
         snprintf(U.dlg_body, sizeof(U.dlg_body), "将删除这个主页安装不再需要的库中副本（%s）。游戏仍留在主页，存档也会保留。", lib);
     snprintf(U.dlg_body + strlen(U.dlg_body), sizeof(U.dlg_body) - strlen(U.dlg_body),
-             "\\n\\n若稍后可能重新安装或更新游戏，请保留本体文件。");
+             "\n\n若稍后可能重新安装或更新游戏，请保留本体文件。");
 }
 
 static void home_choose(void) {
@@ -4584,10 +4586,10 @@ static void convert_dlc(const DlcPlace *p) {
     snprintf(U.dlg_body, sizeof(U.dlg_body), "%s 将被添加到 %s，之后可再次移除。", n->name, g->name);
     if (U.dlc_all_n > 1)
         snprintf(U.dlg_body + strlen(U.dlg_body), sizeof(U.dlg_body) - strlen(U.dlg_body),
-                 "\\n\\n或按 X 一次性添加 SD 卡上全部 %d 个 DLC。", U.dlc_all_n);
+                 "\n\n或按 X 一次性添加 SD 卡上全部 %d 个 DLC。", U.dlc_all_n);
     if (g->host >= 0)
         snprintf(U.dlg_body + strlen(U.dlg_body), sizeof(U.dlg_body) - strlen(U.dlg_body),
-                 "\\n\\n宿主游戏运行期间请勿操作。");
+                 "\n\n宿主游戏运行期间请勿操作。");
 }
 
 static void convert_activate(void) {
@@ -4681,7 +4683,7 @@ static void draw_saves(void) {
         int gi = find_game(bk->game);
         gfx_text(FONT_BODY, r.x + 18, r.y + 10, C_TEXT, bk->when);
         fmt_bytes(bk->st.bytes, b, sizeof(b));
-        snprintf(v, sizeof(v), "%s  \\xe2\\x80\\xa2  %d 个文件%s，%s", gi >= 0 ? L->games[gi].name : bk->game, bk->st.files,
+        snprintf(v, sizeof(v), "%s  \xe2\x80\xa2  %d 个文件%s，%s", gi >= 0 ? L->games[gi].name : bk->game, bk->st.files,
                  bk->st.files == 1 ? "" : "s", b);
         gfx_text_ellipsis(FONT_SMALL, r.x + 18, r.y + 42, r.w - 36, C_DIM, v);
 
@@ -5148,11 +5150,11 @@ static void mods_confirm(void) {
     U.dlg_color = C_ACCENT;
     if (on && kai) {
         snprintf(U.dlg_title, sizeof(U.dlg_title), "为 %s 拷贝模组？", g->name);
-        snprintf(U.dlg_body, sizeof(U.dlg_body), "%d 个模组%s%s进入该游戏的 kaiHEN 目录%s%s%s。游戏启动时由 kaiHEN 加载；已关闭的模组会被移出。\\n\\n按 B 停止。", on, on == 1 ? "" : "s",
+        snprintf(U.dlg_body, sizeof(U.dlg_body), "%d 个模组%s%s进入该游戏的 kaiHEN 目录%s%s%s。游戏启动时由 kaiHEN 加载；已关闭的模组会被移出。\n\n按 B 停止。", on, on == 1 ? "" : "s",
                  on == 1 ? "es" : "", bytes ? " (" : "", bytes ? size : "", bytes ? " 待拷贝）" : "");
     } else if (on) {
         snprintf(U.dlg_title, sizeof(U.dlg_title), "将模组内置到 %s？", g->name);
-        snprintf(U.dlg_body, sizeof(U.dlg_body), "%d 个模组%s%s写入 SD 卡上的游戏文件%s%s%s。已关闭的模组会被移出。\\n\\n按 B 停止。", on, on == 1 ? "" : "s", on == 1 ? "es" : "",
+        snprintf(U.dlg_body, sizeof(U.dlg_body), "%d 个模组%s%s写入 SD 卡上的游戏文件%s%s%s。已关闭的模组会被移出。\n\n按 B 停止。", on, on == 1 ? "" : "s", on == 1 ? "es" : "",
                  bytes ? " (" : "", bytes ? size : "", bytes ? " 待拷贝）" : "");
     } else {
         snprintf(U.dlg_title, sizeof(U.dlg_title), "移除 %s 的模组？", g->name);
@@ -5171,7 +5173,7 @@ static void redraw(void) {
 void ui_draw(void) {
     if (U.dlg == DLG_NONE && lib_cleanup_note()[0]) {
         message(C_ACCENT, "旧加载器已清理", "%s%s", lib_cleanup_note(),
-                U.lib.old_loader_gone ? "\\n\\n重启主机以开启 kaiHEN 的 LayeredFS。" : "");
+                U.lib.old_loader_gone ? "\n\n重启主机以开启 kaiHEN 的 LayeredFS。" : "");
         lib_cleanup_note_clear();
     }
     gfx_clear_gradient(C_BG_TOP, C_BG);
@@ -5676,7 +5678,7 @@ bool ui_input(uint64_t b) {
                 else
                     snprintf(U.dlg_body, sizeof(U.dlg_body), "已安装的文件会复制到 %s，然后从 %s 移除。存档与主页条目都会保留。%s", to == HOME_NAND ? "机身内存" : "SD 卡",
                              U.home.where == HOME_NAND ? "机身内存" : "SD 卡",
-                             code_only ? "\\n\\n其游戏文件仍保留在 SD 卡的库中副本内。" : "");
+                             code_only ? "\n\n其游戏文件仍保留在 SD 卡的库中副本内。" : "");
             }
         } else if (b & BTN_A) {
             bool rm = U.home_action_sel == 6;
@@ -5846,7 +5848,7 @@ bool ui_input(uint64_t b) {
             U.act_arg = U.sel[TAB_SAVES];
             U.dlg_color = C_WARN;
             snprintf(U.dlg_title, sizeof(U.dlg_title), "从 %s 恢复备份吗？", bk->when);
-            snprintf(U.dlg_body, sizeof(U.dlg_body), "这将用备份（%d 个文件%s）替换当前存档，当前存档会先备份。\\n\\n仅可恢复当前运行游戏的备份。",
+            snprintf(U.dlg_body, sizeof(U.dlg_body), "这将用备份（%d 个文件%s）替换当前存档，当前存档会先备份。\n\n仅可恢复当前运行游戏的备份。",
                      bk->st.files, bk->st.files == 1 ? "" : "s");
         }
     }

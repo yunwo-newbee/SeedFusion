@@ -1,5 +1,18 @@
 # 更新日志 / Changelog
 
+## v1.1.5 (2026-12-28) — 金手指稳定写保护、去重与列表归属修复；代码型模组崩溃修复
+
+- **金手指列表归属修复**：`ce-slotN.sfce` 继续只使用 `ce-slot1..4.sfce` 经典文件名（不再附加 TID 后缀，保证游戏内 CE 兼容读取）；金手指列表按文件所在内容游戏自己的目录显示名称/图标，修复同一内容游戏或宿主出现两个“艾略特 slot1”的问题，时之笛宿主自己的槽位不会再误显示成当前内容游戏。
+- **PRAGMATA 指针链与写入稳定保护**：
+  - `delete broken` 现在除了删除断链，还会把指向同一最终地址的多条有效链去重（只保留第一条），避免 `watch all` 后列表堆满同地址项。
+  - 新增写入稳定保护：同一解析地址与数值需连续约 2 秒（4 次刷新）保持稳定，才允许 `set` / `lock`，避免首次进游戏指针尚未稳定（如读到 57 而非 6777）时修改导致游戏报错退出。
+  - 进一步移除 CE 每帧重解析与调试用 SD 写入，降低游戏内卡顿。
+- **CE 文档补充**：`docs/CHEAT_GUIDE.md` 完善 `watch all` + `delete broken` 找真实指针链的标准筛选流程（保存候选链 → 重启筛选断链/去重 → 锁定真实链 → 再保存）。
+- **界面修复**：修复弹窗文本 `\n` 转义导致的换行异常；“添加到主页”确认框底部提示改为单独一行（`X SD 卡`、`A 机身内存`、`Y 隐藏提示`），不再被挤压裁切。
+- **代码型 mod 启动崩溃修复**：应用 IPS/code mod 前检测补丁是否覆盖 SeedFusion 放在代码页尾部的修复钩子（启动 Logo 自动关闭、版本号修复），若覆盖则先还原被挂钩函数的原始指令再写入 mod；修复《Fire Emblem: Fortune's Weave》在时之笛宿主下开启 `FE-WLQS-0.8.1` 等代码型 mod 启动即“由于发生错误，软件已关闭”的问题（启动 Logo 改由后备逻辑关闭，可能多停留约 6 秒）。
+- **移除 slot9 日志写入**：standin（subsdk9）不再创建或写入 `/nx2-flow/romfs-log.txt`，准备模式（prepared）运行游戏时不再往 SD 卡写日志。
+- **发布包**：本次仅需替换 `switch/SeedFusion.nro`（新版本内置新版 overlay）；`libinject-plugin.nso` 与 kaiHEN 要求（20261219.1）无变化，沿用 v1.1.2 安装包即可。
+
 ## v1.1.2 (2026-12-27) — Native .txt 金手指（Atmosphère/Lichii）、中文显示与金手指/overlay 卡顿修复
 
 - **新增 Native `.txt` 金手指解析**：支持 Atmosphère / Lichii 风格 `.txt`（Load/Store、寄存器运算、条件、按键条件等），文件放在 `SD:/switch/seedswap/cheats/<内容TID>/<BID>.txt`（与 SFCE 同目录，大小写不敏感）；只读 `seedswap/cheats`，不扫描 `/atmosphere/contents`、`/nx2-flow`。启动时所有条目强制关闭，进游戏后手动开启才写入。

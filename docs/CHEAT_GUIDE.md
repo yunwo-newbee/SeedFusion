@@ -1,4 +1,4 @@
-# SeedFusion 金手指详细教程与命名规范（v1.1.2）
+# SeedFusion 金手指详细教程与命名规范（v1.1.5）
 
 本文覆盖两类金手指：
 
@@ -61,9 +61,7 @@ SD:/switch/seedswap/cheats/<内容游戏TitleID>/<BID>.txt
 ## 二、安装与进入
 
 1. 确认主机已安装 **kaiHEN 20261219.1**。
-2. 下载 `SeedFusion-v1.1.2.zip` 解压到 SD 卡根目录，覆盖：
-   - `SD:/switch/SeedFusion.nro`
-   - `SD:/kaihen/plugins/libinject-plugin/libinject-plugin.nso`
+2. 下载 `SeedFusion-v1.1.5.zip` 解压到 SD 卡根目录，覆盖 `SD:/switch/SeedFusion.nro`（`libinject-plugin.nso` 自 v1.1.2 起未变；若你还没装过，请先按 v1.1.2 的安装包放好 `SD:/kaihen/plugins/libinject-plugin/libinject-plugin.nso`）。
 3. 重启一次 Switch。
 4. 在 SeedFusion「模组 → 金手指」开启游戏内实时金手指，并选择热键（默认 `L + ↓`）。
 5. 启动游戏，进入有目标数值的可操作画面（存档内，数值已初始化）。
@@ -95,7 +93,7 @@ SD:/switch/seedswap/cheats/<内容游戏TitleID>/<BID>.txt
 3. `Save / reuse (SFCE)` 选槽位 → `add` 保存（如 `appended [unnamed] (16 entries)`）。
 4. 完全退出游戏重进，进入同一可操作画面后打开 CE。
 5. 自动加载后：有效链显示 `P 0x... = 数值`，失效链显示 `P <chain broken> = ??`。
-6. 点 `delete broken` 一次删掉全部断链，剩下的就是本次真正有效的指针链（可多重启几次确认稳定）。
+6. 点 `delete broken` 一次删掉全部断链，并把同一最终地址的多条有效链去重（只留第一条）；同一目标地址可能被扫出多条不同路径（同一锚点/不同偏移），重启后若全部仍有效，`delete broken` 也会把它们折叠成一条，避免列表里一堆同地址项。剩下的就是本次真正有效的指针链（可多重启几次确认稳定），再点 `add` 保存回 slot 文件。
 7. 对保留的真实链勾选 `lock`，输入目标值点 `set`；回 Save 区用相同项目名 `add` 更新保存。
 8. 以后启动游戏，`lock=1` 的真实链会自动锁定写入。
 

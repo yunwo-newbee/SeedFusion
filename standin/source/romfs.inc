@@ -186,6 +186,7 @@ static void romLog(const char* s) {
 }
 /// A line: the text, with each %u a number in decimal and each %x one in hexadecimal (u64 each, three at most).
 static void romSay(const char* fmt, u64 a, u64 b, u64 c) {
+    if (!rom_log_file) return;  // (slot9 keeps no log on the card)
     const u64 args[3] = {a, b, c};
     char line[256];
     u32 n = 0, k = 0;
@@ -207,13 +208,8 @@ static void romSay(const char* fmt, u64 a, u64 b, u64 c) {
     romLog(line);
 }
 static void romLogOpen(void) {
-    romCardPath(1, ROM_LOG, 0, 0, 0);  // DeleteFile (an earlier start's)
-    const struct {
-        u32 option, pad;
-        s64 size;
-    } create = {0, 0, 0};
-    romCardPath(0, ROM_LOG, &create, sizeof create, 0);  // CreateFile
-    if (R_FAILED(romOpenFile(ROM_LOG, FsOpenMode_Write | FsOpenMode_Append, &rom_log_file))) rom_log_file = 0;
+    // (slot9 no longer creates or writes /nx2-flow/romfs-log.txt)
+    rom_log_file = 0;
     rom_log_at = 0;
 }
 
