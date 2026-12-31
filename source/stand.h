@@ -17,3 +17,14 @@ bool stand_apply(const char *dir, const uint8_t *game, size_t gn, const uint8_t 
                  uint64_t saves_title);
 void stand_clear(const char *dir, const char *owner);
 bool stand_marked(const char *dir);
+/* Loose subsdk slots already used in <dir>/exefs, ignoring up to two module
+ * names that belong to us (the marks of the overlay and the stand-in). */
+unsigned exefs_loose_slots(const char *dir, const char *skip_a, const char *skip_b);
+/* Whether the file at path contains the ASCII magic (a build marker of one of
+ * our own modules; the stand-in is patched per game so its bytes differ from
+ * the embedded template, its magic never does). */
+bool exefs_file_has_magic(const char *path, const char *magic);
+/* Delete loose subsdkN files in <dir>/exefs carrying the magic, except
+ * skip_a/skip_b: removes stray copies from an older slot or older build so
+ * they never load beside the current module. */
+void exefs_drop_magic(const char *dir, const char *magic, const char *skip_a, const char *skip_b);

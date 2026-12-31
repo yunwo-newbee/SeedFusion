@@ -78,6 +78,139 @@ void plat_exit(void) {
     framebufferClose(&g_fb);
 }
 
+extern const unsigned char seedfusion_loader_nro[];
+extern const unsigned char seedfusion_loader_nro_end[];
+
+#define LOADER_NRO_PATH "/switch/seedswap/SeedFusionGame2.bin"
+#define LEGACY_LOADER_PATH "/switch/SeedFusionGame.nro"
+#define LEGACY_LOADER_PATH2 "/switch/seedswap/SeedFusionGame.bin"
+#define GAME_NEXT_PATH  "/switch/seedswap/game-next.txt"
+
+static bool write_sd_bytes(const char *path, const void *data, size_t len, char *err, size_t errn) {
+    const char *tmp = "/switch/seedswap/SeedFusionGame2.bin.tmp";
+    if (vfs_create(VFS_SD, tmp, (int64_t)len) != 0) {
+        snprintf(err, errn, "无法写入 %s（%s）", LOADER_NRO_PATH, vfs_last_error());
+        return false;
+    }
+    VfsFile *f = vfs_open(VFS_SD, tmp, true);
+    if (!f) {
+        snprintf(err, errn, "无法打开 %s（%s）", tmp, vfs_last_error());
+        return false;
+    }
+    const unsigned char *p = (const unsigned char *)data;
+    size_t off = 0;
+    while (off < len) {
+        size_t chunk = len - off;
+        if (chunk > 1u << 20) chunk = 1u << 20;
+        if (vfs_write(f, (int64_t)off, p + off, chunk) != 0) {
+            vfs_close(f);
+            vfs_delete(VFS_SD, tmp);
+            snprintf(err, errn, "写入 %s 失败（%s）", LOADER_NRO_PATH, vfs_last_error());
+            return false;
+        }
+        off += chunk;
+    }
+    if (vfs_flush(f) != 0) {
+        vfs_close(f);
+        vfs_delete(VFS_SD, tmp);
+        snprintf(err, errn, "刷新 %s 失败（%s）", LOADER_NRO_PATH, vfs_last_error());
+        return false;
+    }
+    vfs_close(f);
+    vfs_delete(VFS_SD, path);
+    if (vfs_rename(VFS_SD, tmp, path) != 0) {
+        vfs_delete(VFS_SD, tmp);
+        snprintf(err, errn, "替换 %s 失败（%s）", LOADER_NRO_PATH, vfs_last_error());
+        return false;
+    }
+    return true;
+}
+
+static bool write_small_text(const char *path, const char *text, char *err, size_t errn) {
+    const size_t len = strlen(text);
+    vfs_delete(VFS_SD, path);
+    if (vfs_create(VFS_SD, path, (int64_t)len) != 0) {
+        snprintf(err, errn, "无法写入 %s（%s）", path, vfs_last_error());
+        return false;
+    }
+    VfsFile *f = vfs_open(VFS_SD, path, true);
+    if (!f) {
+        snprintf(err, errn, "无法打开 %s（%s）", path, vfs_last_error());
+        return false;
+    }
+    if (vfs_write(f, 0, text, len) != 0 || vfs_flush(f) != 0) {
+        vfs_close(f);
+        snprintf(err, errn, "写入 %s 失败（%s）", path, vfs_last_error());
+        return false;
+    }
+    vfs_close(f);
+    return true;
+}
+
+bool plat_direct_launch(const char *game_dir, char *err, size_t errn) {
+    if (!game_dir || game_dir[0] != '/' || strchr(game_dir, '\n') || strchr(game_dir, '\r')) {
+        snprintf(err, errn, "游戏目录无效。");
+        return false;
+    }
+    if (!envHasNextLoad()) {
+        app_log("direct launch: refused %s: envHasNextLoad=false (launch SeedFusion from hbmenu)", game_dir);
+        snprintf(err, errn,
+                 "当前不是从 hbmenu 启动的 SeedFusion，不能自动跳转到 SeedFusionGame。\n\n"
+                 "请从 hbmenu 启动 SeedFusion 再试。");
+        return false;
+    }
+    /* The loader travels with the app. Compare its build hash as well as the
+     * size so a rebuilt loader with the same length still replaces the old
+     * copy on the card. */
+    const size_t loader_len = (size_t)(seedfusion_loader_nro_end - seedfusion_loader_nro);
+    uint64_t hash = 1469598103934665603ULL;
+    for (size_t i = 0; i < loader_len; i++) {
+        hash ^= seedfusion_loader_nro[i];
+        hash *= 1099511628211ULL;
+    }
+    char want_hash[24], have_hash[24] = "";
+    snprintf(want_hash, sizeof(want_hash), "%016llx", (unsigned long long)hash);
+    bool is_dir = false;
+    int64_t cur_len = -1;
+    bool same = vfs_stat(VFS_SD, LOADER_NRO_PATH, &is_dir, &cur_len) == 0 && !is_dir &&
+                cur_len == (int64_t)loader_len;
+    if (same) {
+        VfsFile *hf = vfs_open(VFS_SD, "/switch/seedswap/loader-sha.txt", false);
+        if (hf) {
+            size_t got = 0;
+            if (vfs_read(hf, 0, have_hash, 16, &got) == 0 && got == 16) have_hash[16] = 0;
+            vfs_close(hf);
+        }
+        same = !strncmp(have_hash, want_hash, 16);
+    }
+    vfs_mkdir(VFS_SD, "/switch");
+    vfs_mkdir(VFS_SD, "/switch/seedswap");
+    /* Hide the helper loader from hbmenu (the .bin extension keeps it out of
+     * hbmenu's .nro list) and remove the old visible /switch/SeedFusionGame.nro
+     * left by earlier test builds. */
+    vfs_delete(VFS_SD, LEGACY_LOADER_PATH);
+    vfs_delete(VFS_SD, "/switch/SeedFusionGame.nro.tmp");
+    bool isd_old = false, old_loader = false;
+    if (vfs_stat(VFS_SD, LEGACY_LOADER_PATH2, &isd_old, NULL) == 0 && !isd_old) old_loader = true;
+    if (old_loader) vfs_delete(VFS_SD, "/switch/seedswap/SeedFusion.nro");
+    vfs_delete(VFS_SD, LEGACY_LOADER_PATH2);
+    if (!same) {
+        if (!write_sd_bytes(LOADER_NRO_PATH, seedfusion_loader_nro, loader_len, err, errn)) return false;
+        if (!write_small_text("/switch/seedswap/loader-sha.txt", want_hash, err, errn)) return false;
+    }
+    char next[768];
+    snprintf(next, sizeof(next), "sdmc:%s\n", game_dir);
+    if (!write_small_text(GAME_NEXT_PATH, next, err, errn)) return false;
+    Result rc = envSetNextLoad("sdmc:/switch/seedswap/SeedFusionGame2.bin", "");
+    if (R_FAILED(rc)) {
+        app_log("direct launch: envSetNextLoad failed rc=%08x for %s", rc, game_dir);
+        snprintf(err, errn, "自动跳转失败（%08x）。\n\n请从 hbmenu 启动 SeedFusion 再试。", rc);
+        return false;
+    }
+    app_log("direct launch: next=%s loader=%u bytes hash=%s", game_dir, (unsigned)loader_len, want_hash);
+    return true;
+}
+
 static uint64_t map_buttons(uint64_t b) {
     uint64_t o = 0;
     if (b & HidNpadButton_A) o |= BTN_A;

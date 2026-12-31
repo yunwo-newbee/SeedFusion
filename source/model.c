@@ -322,7 +322,60 @@ static void host_follow(const Host *h) {
     }
 }
 
-static void host_dress(const Host *h, bool self) {
+extern const uint8_t seedfusion_loader_main[], seedfusion_loader_main_end[];
+
+static void host_loader_clear(const char *dir) {
+    char p[256];
+    if (!dir || !dir[0]) return;
+    snprintf(p, sizeof(p), "%s/exefs/main", dir);
+    vfs_delete(VFS_SD, p);
+}
+
+/* Override the active game's main NSO with the SeedFusionGame loader, while
+ * keeping exefs.nsp/romfs.bin in place. The loader reads the game's original
+ * exefs.nsp from the same host folder and loads its modules in-process along
+ * in-process, so no subsdkN is injected or overwritten. */
+static void host_loader_apply(const char *dir) {
+    char folder[224], path[256];
+    if (!dir || !dir[0]) return;
+    snprintf(folder, sizeof(folder), "%s/exefs", dir);
+    mkdirs(VFS_SD, folder);
+    snprintf(path, sizeof(path), "%s/main", folder);
+    const size_t n = (size_t)(seedfusion_loader_main_end - seedfusion_loader_main);
+    vfs_delete(VFS_SD, path);
+    bool ok = n > 0x100 && vfs_create(VFS_SD, path, (int64_t)n) == 0;
+    VfsFile *f = ok ? vfs_open(VFS_SD, path, true) : NULL;
+    if (!f) {
+        app_log("ERROR host loader: can't write %s: %s", path, vfs_last_error());
+        return;
+    }
+    size_t off = 0;
+    while (off < n) {
+        size_t chunk = n - off;
+        if (chunk > (1u << 20)) chunk = 1u << 20;
+        if (vfs_write(f, (int64_t)off, seedfusion_loader_main + off, chunk) != 0) {
+            vfs_close(f);
+            vfs_delete(VFS_SD, path);
+            app_log("ERROR host loader: write %s failed: %s", path, vfs_last_error());
+            return;
+        }
+        off += chunk;
+    }
+    if (vfs_flush(f) != 0) {
+        vfs_close(f);
+        vfs_delete(VFS_SD, path);
+        app_log("ERROR host loader: flush %s failed: %s", path, vfs_last_error());
+        return;
+    }
+    vfs_close(f);
+    vfs_delete(VFS_SD, "/switch/seedswap/game-next.txt");
+    if (!write_text(VFS_SD, "/switch/seedswap/game-next.txt", dir))
+        app_log("ERROR host loader: can't write game-next.txt");
+    else
+        app_log("host loader: %s/exefs/main (%u bytes), next=%s", dir, (unsigned)n, dir);
+}
+
+static void host_dress(const Host *h, bool self, bool install_loader) {
     char exefs[128], err[200];
     char temp_dir[SS_PATH_MAX + 24], temp_path[SS_PATH_MAX + 32], saves_dir[SS_PATH_MAX + 24];
     const char *temp = NULL, *saves = NULL;
@@ -333,8 +386,25 @@ static void host_dress(const Host *h, bool self) {
     snprintf(exefs, sizeof(exefs), "%s/exefs.nsp", h->dir);
     bool loaded = h->npdm && hosts_npdm(h, &host, &hn, err, sizeof(err)) && exefs_read_npdm(exefs, &game, &gn);
     bool own = loaded && (self || same_s2_app(npdm_program(game, gn), npdm_program(host, hn)));
-    bool have = loaded && npdm_for_game(host, hn, game, gn, own, &made);
-    if (!klfs_set_npdm(h->dir, have ? made : NULL, have ? hn : 0))
+    bool have = false;
+    const uint8_t *npdm_to_write = NULL;
+    size_t npdm_size = 0;
+    if (loaded) {
+        if (own) {
+            // Host and active title are the same program/version line. Do not
+            // splice the parked exefs.nsp META header back into the installed
+            // NPDM: after an update that can mix resource/version fields and
+            // makes the game abort during startup.
+            have = true;
+            npdm_to_write = host;
+            npdm_size = hn;
+        } else {
+            have = npdm_for_game(host, hn, game, gn, false, &made);
+            npdm_to_write = made;
+            npdm_size = hn;
+        }
+    }
+    if (!klfs_set_npdm(h->dir, have ? npdm_to_write : NULL, have ? npdm_size : 0))
         app_log("ERROR host %s: exefs/main.npdm could not be %s", h->hex, have ? "written" : "removed");
     if (loaded && h->active_id[0] && strlen(h->active_id) == 16) {
         bool need = false, known = false;
@@ -385,15 +455,26 @@ static void host_dress(const Host *h, bool self) {
             }
         }
     }
-    if (loaded)
+    /* The HOME-launch path runs the host title directly (no SeedFusionGame
+     * loader in between), so its saves/language/temp need the stand-in module
+     * deployed as a loose subsdkN.  ZR direct launch keeps using the loader
+     * inside SeedFusionGame2.bin and is unaffected by this module. */
+    if (loaded && !own)
         sd_saves = stand_apply(h->dir, game, gn, have ? made : host, hn, exefs_module_slots(exefs), "host",
                                lib_language(h->active_id), temp, saves,
                                sd_saves ? strtoull(h->active_id, NULL, 16) : 0) && sd_saves;
     else stand_clear(h->dir, "host");
-    if (loaded && h->active_id[0] && strlen(h->active_id) == 16)
-        overlay_apply(h->dir, exefs_module_slots(exefs), wide);
+    /* Legacy cleanup: remove leftover subsdk modules and markers written by very
+     * old SeedFusion builds so no stale module is ever injected into a game. */
+    overlay_clear(h->dir);
+    if (loaded && !own && h->active_id[0] && strlen(h->active_id) == 16 && install_loader)
+        host_loader_apply(h->dir);
     else
-        overlay_clear(h->dir);
+        host_loader_clear(h->dir);
+    /* HOME-host loose-subsdk route has no SeedFusionGame loader step. Clear
+     * any marker left by an older direct-launch build so the overlay module
+     * does not think a loader proxy is active. */
+    vfs_delete(VFS_SD, "/switch/seedswap/game-next.txt");
     if (h->dir[0]) host_sd_mark_set(h, sd_saves ? h->active_id : NULL);
     free(host);
     free(game);
@@ -405,6 +486,7 @@ static void host_undress(const Host *h) {
     klfs_set_replace(h->dir, false);
     stand_clear(h->dir, "host");
     overlay_clear(h->dir);
+    host_loader_clear(h->dir);
     host_sd_mark_set(h, NULL);
     klfs_set_npdm(h->dir, NULL, 0);
     klfs_park_own(h->dir, false, err, sizeof(err));
@@ -414,10 +496,13 @@ void lib_overlay_refresh(Library *L) {
     for (int i = 0; i < L->hs.count; i++) {
         Host *h = &L->hs.list[i];
         if (!h->overlay_present) continue;
-        uint64_t tid = h->active_id[0] && strlen(h->active_id) == 16 ? strtoull(h->active_id, NULL, 16) : 0;
-        if (tid) host_dress(h, same_s2_app(tid, h->run));
-        else overlay_clear(h->dir);
+        host_loader_clear(h->dir);
+        if (i == L->host) {
+            uint64_t tid = h->active_id[0] && strlen(h->active_id) == 16 ? strtoull(h->active_id, NULL, 16) : 0;
+            if (!tid || same_s2_app(tid, h->run)) host_undress(h);
+        }
     }
+    vfs_delete(VFS_SD, "/switch/seedswap/game-next.txt");
 }
 
 static bool write_state(const Library *L, uint64_t forget) {
@@ -734,6 +819,24 @@ static void learn_own_edition(void) {
     if (app && !home_is_ours(app)) hosts_learn_edition(own, lib_console_name(app));
 }
 
+static void clean_foreign_strays(const Library *L) {
+    VfsEntry *e = NULL;
+    int count = 0;
+    if (vfs_list(VFS_SD, "/kaihen/contents", &e, &count) != 0) {
+        free(e);
+        return;
+    }
+    for (int i = 0; i < count; i++) {
+        if (!e[i].is_dir || strlen(e[i].name) != 16) continue;
+        char dir[160];
+        snprintf(dir, sizeof(dir), "/kaihen/contents/%s", e[i].name);
+        bool managed = false;
+        for (int j = 0; j < L->hs.count; j++)
+            if (!strcasecmp(L->hs.list[j].dir, dir)) { managed = true; break; }
+        if (!managed) overlay_clean_foreign_strays(dir);
+    }
+    free(e);
+}
 void lib_load(Library *L) {
     lib_free(L);
     mkdirs(VFS_SD, GAMES_DIR);
@@ -877,7 +980,7 @@ void lib_load(Library *L) {
             act->host = hi;
             record_sizes(act, h->overlay_romfs, h->overlay_exefs);
             if (!same_s2_app(act->title_id, h->run)) sd_migrate_host_save(L, h, act);
-            host_dress(h, same_s2_app(act->title_id, h->run));
+            host_dress(h, same_s2_app(act->title_id, h->run), false);
         } else {
             if (!program) program = folder_program(h->dir);
             host_note("host %s: SeedSwap doesn't know the game in %s (state.ini says \"%s\", romfs.bin %lld bytes, "
@@ -961,6 +1064,7 @@ void lib_load(Library *L) {
         L->play_user_has_save = true;
         L->current_save_ok = tree_stats(VFS_SD, sp, &L->current_save);
     }
+    clean_foreign_strays(L);
     load_backups(L);
 }
 
@@ -1323,12 +1427,6 @@ bool lib_mods_set_on(Library *L, int idx, const char *name, bool on) {
     return mods_set_on(gdir, name, on);
 }
 
-bool lib_mods_cheat_save(Library *L, int idx, const char *name, const bool *sel, int n) {
-    char gdir[160];
-    snprintf(gdir, sizeof(gdir), "%s/%s", GAMES_DIR, L->games[idx].id);
-    return mods_cheat_save(gdir, name, sel, n);
-}
-
 bool lib_mods_apply(Library *L, int idx, const ModSet *set, ProgressFn cb, ModResult *res, char *err, size_t errn) {
     Game *g = &L->games[idx];
     memset(res, 0, sizeof(*res));
@@ -1449,8 +1547,8 @@ int lib_kaihen_titles(const Library *L, KaihenTitle **out) {
     *out = NULL;
     AppEntry *apps = NULL;
     int napps = apps_list(&apps);
-    const char *dirs[2] = {MODS_DIR, CHEATS_DIR};
-    for (int d = 0; d < 2; d++) {
+    const char *dirs[1] = {MODS_DIR};
+    for (int d = 0; d < 1; d++) {
         VfsEntry *e = NULL;
         int n = 0;
         if (vfs_list(VFS_SD, dirs[d], &e, &n) != 0) continue;
@@ -1784,6 +1882,7 @@ static void prune_backups(Library *L, int keep) {
         snprintf(p, sizeof(p), "%s/%s", BACKUPS_DIR, L->backups[i].dir);
         vfs_rmtree(VFS_SD, p);
     }
+    clean_foreign_strays(L);
     load_backups(L);
 }
 
@@ -2127,7 +2226,7 @@ bool lib_switch_usb(Library *L, const char *id, ProgressFn cb, char *err, size_t
     snprintf(H->active_id, sizeof(H->active_id), "%s", id);
     write_state(L, 0);
     vfs_delete(VFS_SD, JOURNAL_INI);
-    host_dress(H, false);
+    host_dress(H, false, false);
     /* nx2.ini's replace = 1 does what romfs.replace would, and there is no
      * romfs.bin on the card for it to point at. */
     klfs_set_replace(H->dir, false);
@@ -2268,7 +2367,7 @@ bool lib_switch(Library *L, int idx, ProgressFn cb, char *err, size_t errn) {
         host_undress(H);
     } else {
         char romfs[96];
-        host_dress(H, self);
+        host_dress(H, self, false);
         snprintf(romfs, sizeof(romfs), "%s/romfs.bin", H->dir);
         int files = klfs_level() < 3 ? klfs_romfs_files(romfs) : 0;
         if (files > KLFS_FILES_WARN) {
@@ -2590,7 +2689,7 @@ bool lib_apply_language(Library *L, const char *id) {
     if (!L || !id || strlen(id) != 16) return false;
     Host *H = &L->hs.list[L->host];
     if (!H->klfs || strcmp(H->active_id, id)) return true; /* not dressed yet */
-    host_dress(H, same_s2_app(strtoull(id, NULL, 16), H->run));
+    host_dress(H, same_s2_app(strtoull(id, NULL, 16), H->run), false);
     return true;
 }
 

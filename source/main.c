@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * SeedMTP - MTP server with a built-in SeedSwap converter.
  *
@@ -610,6 +610,57 @@ static bool install_convert_library(const char *path, const char *brief, uint64_
     return true;
 }
 
+static int mtp_nup_read(void *user, uint64_t off, void *buf, size_t n) {
+    size_t got = 0;
+    return vfs_read((VfsFile *)user, (int64_t)off, buf, n, &got) != 0 || got != n;
+}
+
+/* A .nup can bundle its own DLC: the library copy only counts as ready when
+ * the add-ons the package brings are already in it. */
+static bool nup_missing_addon(const char *path, const Game *g) {
+    if (!path || !nup_is_name(path) || !g) return false;
+    VfsFile *f = vfs_open(VFS_SD, path, false);
+    if (!f) return false;
+    char e[128];
+    Nup *n = nup_open(mtp_nup_read, f, (uint64_t)vfs_size(f), e, sizeof(e));
+    bool missing = false;
+    if (n) {
+        const int na = nup_addon_count(n);
+        for (int i = 0; i < na && !missing; i++) {
+            const NupTitle *a = nup_addon(n, i);
+            if (a && !lib_dlc_built_in(g, a->title_id)) missing = true;
+        }
+        nup_close(n);
+    }
+    vfs_close(f);
+    return missing;
+}
+
+/* True when the library already holds this package's game at the same version
+ * with its files on the card. Adding it to HOME then only needs the install
+ * itself: no rebuilding a NUP stub, no conversion, no second copy of the
+ * game's gigabytes. */
+static bool library_ready_for_home(const char *path, uint64_t *app_out, char *exefs, size_t en, char *romfs,
+                                   size_t rn) {
+    lib_load(&L);
+    ConvertPlan plan;
+    memset(&plan, 0, sizeof(plan));
+    if (!convert_plan(&L, path, NULL, KEYS, &plan, NULL, 0) || !plan.app_id) return false;
+    const int gi = game_by_title(plan.app_id);
+    if (gi < 0) return false;
+    const Game *g = &L.games[gi];
+    if (!(g->parked || g->active || g->host >= 0)) return false;
+    for (int i = 0; i < plan.count; i++) {
+        const ConvertProgram *cp = &plan.programs[i];
+        if (cp->library < 0 || cp->relation != VER_SAME) return false;
+    }
+    if (nup_missing_addon(path, g)) return false;
+    if (!lib_game_files(&L, gi, exefs, en, romfs, rn)) return false;
+    if (vfs_stat(VFS_SD, exefs, NULL, NULL) != 0 || vfs_stat(VFS_SD, romfs, NULL, NULL) != 0) return false;
+    if (app_out) *app_out = plan.app_id;
+    return true;
+}
+
 /* Puts the game on the home menu.
  *
  * A .nup holds the game's files, not a package HOME could install, so SeedSwap
@@ -711,12 +762,16 @@ static bool install_dump(const char *path, Action act, char *err, size_t errn) {
 
         uint64_t app = 0;
         bool fresh = false;
-        if (!install_convert_library(path, brief, &app, &fresh, err, errn)) {
+        char exefs[SS_PATH_MAX + 100], romfs[SS_PATH_MAX + 100];
+        exefs[0] = romfs[0] = 0;
+        if (library_ready_for_home(path, &app, exefs, sizeof(exefs), romfs, sizeof(romfs))) {
+            logline("库里已有同版本，只装进主页：%s", brief);
+            logfile("Add Home: library already holds %016llx, installing to HOME only", (unsigned long long)app);
+        } else if (!install_convert_library(path, brief, &app, &fresh, err, errn)) {
             if (stub[0]) vfs_delete(VFS_SD, stub);
             return false;
         }
 
-        char exefs[SS_PATH_MAX + 100], romfs[SS_PATH_MAX + 100];
         const int gi = app ? game_by_title(app) : -1;
         if (gi < 0 || !lib_game_files(&L, gi, exefs, sizeof(exefs), romfs, sizeof(romfs))) {
             if (stub[0]) vfs_delete(VFS_SD, stub);
@@ -736,12 +791,9 @@ static bool install_dump(const char *path, Action act, char *err, size_t errn) {
 
         home_facts(&out, &t);
         settle_update_prompt(&out);
-        if (fresh && vfs_stat(VFS_SD, SS_CONFIG_NEW "/keep-nup-library", NULL, NULL) != 0) {
-            char lib_dir[200];
-            snprintf(lib_dir, sizeof(lib_dir), "%s/%016llx", GAMES_DIR, (unsigned long long)app);
-            if (vfs_rmtree(VFS_SD, lib_dir) == 0)
-                logline("已删除库中的临时副本（保留：SD:/config/seedswap/keep-nup-library）");
-        }
+        // Keep the converted library copy after a HOME install: the game
+        // library entry, its icon and mod discovery depend on it.
+        logline("库副本已保留，可在游戏库和模组中使用：%s", out.name[0] ? out.name : brief);
         logline("已添加到主页 %s → %s", out.name[0] ? out.name : brief, where_cn(out.where));
         lib_load(&L);
         ui_refresh_library();
@@ -753,6 +805,25 @@ static bool install_dump(const char *path, Action act, char *err, size_t errn) {
     if (!KEYS[0]) {
         snprintf(err, errn, "缺少 prod.keys（SD:/switch/prod.keys）");
         return false;
+    }
+    {
+        uint64_t app = 0;
+        char exefs[SS_PATH_MAX + 100], romfs[SS_PATH_MAX + 100];
+        if (library_ready_for_home(path, &app, exefs, sizeof(exefs), romfs, sizeof(romfs))) {
+            logline("库里已有同版本，只装进主页：%s", brief);
+            logfile("Add Home: library already holds %016llx, installing to HOME only", (unsigned long long)app);
+            t.files = HOME_FILES_LIBRARY;
+            t.stub_package = t.where == HOME_SD;
+            t.exefs = exefs;
+            t.romfs = romfs;
+            snprintf(HEAD, sizeof(HEAD), "正在安装到%s", where_cn(t.where));
+            if (!home_install(path, NULL, KEYS, &t, NULL, 0, ui_progress, &out, err, errn)) return false;
+            home_facts(&out, &t);
+            settle_update_prompt(&out);
+            logline("已添加到主页 %s → %s", out.name[0] ? out.name : brief, where_cn(out.where));
+            lib_load(&L);
+            return true;
+        }
     }
     t.files = HOME_FILES_DUMP;
     snprintf(HEAD, sizeof(HEAD), "正在安装到%s", where_cn(t.where));

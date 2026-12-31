@@ -3,8 +3,8 @@ $(error "Please set DEVKITPRO in your environment")
 endif
 
 TARGET := SeedFusion
-APP_VERSION := 1.1.5
-VERSION := 1.13.0
+APP_VERSION := 1.2.0
+VERSION := 1.14.0
 ADD_TO_HOME := 1
 EDITION_HOSTS := 0
 BUILD := build
@@ -38,7 +38,8 @@ HAZE := async_usb_server device_properties event_reactor haze log ptp_object_dat
 
 OBJS := $(addprefix $(BUILD)/,$(addsuffix .o,$(CSOURCES))) \
     $(addprefix $(BUILD)/compat_,$(addsuffix .o,$(COMPAT))) \
-    $(BUILD)/mtpbridge.o $(BUILD)/stb_impl.o $(BUILD)/zbic.o $(BUILD)/sigplugin.o $(BUILD)/standinmod.o $(BUILD)/overlaymod.o \
+    $(BUILD)/mtpbridge.o $(BUILD)/stb_impl.o $(BUILD)/zbic.o $(BUILD)/sigplugin.o $(BUILD)/standinmod.o \
+    $(BUILD)/loader_nro.o $(BUILD)/loader_main.o \
     $(BUILD)/ff.o $(BUILD)/ffunicode.o \
     $(addprefix $(BUILD)/haze_,$(addsuffix .o,$(HAZE)))
 HEADERS := $(wildcard source/*.h) $(wildcard third_party/fatfs/*.h) $(wildcard source/compat/*.h) $(wildcard libhaze/include/*.h) \
@@ -64,7 +65,10 @@ $(BUILD)/sigplugin.o: source/sigplugin.S plugin/seedswap-sig.nso | $(BUILD)
 $(BUILD)/standinmod.o: source/standinmod.S standin/standin.nso standin/standin-lang.nso | $(BUILD)
 	$(PREFIX)gcc $(ARCH) -c $< -o $@
 
-$(BUILD)/overlaymod.o: source/overlaymod.S overlay/cheat-overlay.nso | $(BUILD)
+$(BUILD)/loader_nro.o: source/loader_nro.S loader/SeedFusionGame.nro | $(BUILD)
+	$(PREFIX)gcc $(ARCH) -c $< -o $@
+
+$(BUILD)/loader_main.o: source/loader_main.S loader/SeedFusionGameMain.nso | $(BUILD)
 	$(PREFIX)gcc $(ARCH) -c $< -o $@
 
 $(BUILD)/ff.o: third_party/fatfs/ff.c third_party/fatfs/ff.h source/ffconf.h | $(BUILD)

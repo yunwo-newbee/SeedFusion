@@ -1,5 +1,29 @@
 # 更新日志 / Changelog
 
+## v1.2.0 (2026-12-31) — 移除全部金手指功能，金手指独立为 NX2-Cheat
+
+- **移除金手指相关功能代码**：删除 SeedFusion 前端里的「金手指」页与金手指列表/开关/重命名/删除、`.sfce` 与 `cheats` 目录扫描、SFCE/CE 记录结构、内置 Cheat Engine/overlay 嵌入（`overlaymod.S`、`overlay/cheat-overlay.nso`）、金手指热键/设置项与相关中英文文案。保留一次性旧模块清理（`overlay_clear`/`overlay_clean_foreign_strays`），仅用于删除旧版本 SeedFusion 写入宿主目录的残留 subsdk，避免升级后游戏崩溃；不再注入任何模块。
+- **金手指新项目**：NX2-Cheat — <https://github.com/yunwo-newbee/NX2-Cheat> （首个版本 v1.0.0：`/kaihen/plugins/sfcheat/sfcheat.nso` + `/switch/sfcheat/attach/core.nso` + `/switch/.overlays/sf-cheat.ovl`，Overlays 列表显示 `NX2-Cheat 1.0.0`）。
+- **配套 kaiHEN 1.0.0 USB 插件**：Release 附件 `kaiHEN-1.0.0-nx2fork-USB-main-paths.zip`（nx2-flow fork USB 双 main 整合版，覆盖 `SD:/kaihen/bin/hen/main` 与 `SD:/kaihen/bin/ro/main`）。
+- **保留此前两版优化**：
+  - `Add Home (SD/机身)`：库中已有同版本游戏时，只执行安装进 HOME 这一步，不再重复转换。
+  - `.nup` 直装 HOME 不再删除库副本（`nup_home.c` 直装快速通道默认需 `direct-nup-home` 标记，默认走保留库副本的流程），保留 Library 条目、图标与模组扫描，修复“安装后图标/入库丢失”的问题。
+- **版本号**：APP_VERSION 1.2.0（SEEDSWAP_VERSION 1.14.0）。NRO 只依赖 `/switch/SeedFusion.nro`。
+
+## 未发布（2026-12-29）— 游戏内 CE 触摸修复、旧金手指槽位通用重绑定
+
+- **进程内触摸（最终方案）**：金手指 overlay 改为在游戏进程内直接读取 HID 共享内存的触摸区（`HidSharedMemory.touchscreen` @ +0x400，LIFO 第 tail 项），约 125Hz 锁存 tap/拖动滚动；不再依赖 `nn::hid::GetTouchScreenStates`（其坐标恒无效）与后台 kaiHEN 插件采样。全屏中文 CE 界面滑切、点按、关闭按钮恢复可用。
+- **旧 SFCE 槽位通用重绑定（不再单游戏硬编码）**：
+  - 模块身份匹配改为以“模块符号数”为准；保存的映射跨度（mapped span）只作旧文件兜底，并在成功绑定时刷新，不再因每次启动相邻区域不同而把 PRAGMATA 等旧 slot1 误判为 broken。
+  - 新增通用锚点重搜：任何指针行解析失败时，按行内保存的偏移链扫描各模块数据区，找回能复现该行保存值的锚点（保存值已变化时，接受唯一结构匹配），写回该行的模块索引/偏移/模块身份，并自动存回原槽位文件，下次启动直接命中；扫描分帧（4MB/帧）执行不卡顿。
+  - 无身份旧行的贪心猜测只在数值吻合时才记为长期身份，避免错误绑定固化。
+- **诊断**：槽位自动加载/逐行 broken 状态写入 cheat 日志（含 mod/off/abs/n/val/id），便于后续排查。
+- **subsdk 槽位占用判断（金手指/替身模块）**：
+  - 选槽时把 `<宿主目录>/exefs/` 里已有的 loose `subsdkN`（其他模组、`.stub`、上次游戏残留）计入占用，不再只看 `exefs.nsp` 里的原生模块；金手指（overlay）与替身（stand-in）互相避开对方槽位。
+  - 记录的槽位文件按模块自带特征识别（金手指：`libinject`/`SFCE`/`SeedFusion` 字符串；替身：`NX2STANDIN-` 标记，替身按游戏打完补丁后字节会变但标记不变），只有仍是我们模块时才算“自己的”；同名文件被别人占用时不会被删除或覆盖，会自动换到其他空闲槽并迁移。
+  - 每次安装/清理都会扫描 `exefs/` 下所有 loose `subsdkN`，把未记录槽位里残留的旧金手指/旧替身副本（包括旧版本、旧槽位、宿主目录被收回重加后的残留）删掉，避免多份模块同时加载或覆盖游戏原生 `subsdkN` 导致游戏打不开。
+  - Switch 2 宿主（04 开头 TID）只剩最后一个空闲槽时留给 kaiHEN 的 attach 模块（`/kaihen/bin/attach/subsdk`）；槽位选择结果写入日志（native/loose/stand/slot）。
+
 ## v1.1.5 (2026-12-28) — 金手指稳定写保护、去重与列表归属修复；代码型模组崩溃修复
 
 - **金手指列表归属修复**：`ce-slotN.sfce` 继续只使用 `ce-slot1..4.sfce` 经典文件名（不再附加 TID 后缀，保证游戏内 CE 兼容读取）；金手指列表按文件所在内容游戏自己的目录显示名称/图标，修复同一内容游戏或宿主出现两个“艾略特 slot1”的问题，时之笛宿主自己的槽位不会再误显示成当前内容游戏。

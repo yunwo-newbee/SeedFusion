@@ -58,7 +58,7 @@ bool hosts_request(const Host *h);
 bool hosts_learn_edition(uint64_t program, const char *name);
 
 bool exefs_read_npdm(const char *path, uint8_t **npdm, size_t *n);
-/* First 8 bytes of the main NSO build id as 16 lowercase hex chars (filename used by native cheats). */
+/* First 8 bytes of the main NSO build id as 16 lowercase hex chars (filename used by build-id named files). */
 bool exefs_main_bid(const char *path, char out[17]);
 unsigned exefs_module_slots(const char *path);
 /* Whether the game's main imports and calls nn::fs::MountTemporaryStorage. */

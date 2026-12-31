@@ -32,6 +32,10 @@ static void work_dir(const ConvertPlan *plan, char *out, size_t n) {
 }
 
 bool nup_home_can(const ConvertPlan *plan) {
+    // Keep a library copy for every .nup added to HOME by default: the game
+    // library entry, its icon and mod discovery all key off that copy.
+    // An explicit marker can still opt back into the old space-saving path.
+    if (!marker("direct-nup-home")) return false;
     if (plan->count != 1 || plan->addons || !nup_is_name(plan->base_path)) return false;
     const ConvertProgram *c = &plan->programs[0];
     if (c->library >= 0 || !c->romfs_size || !c->code_image_size) return false;

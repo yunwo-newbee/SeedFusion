@@ -1,4 +1,4 @@
-# SeedFusion v1.1.1
+# SeedFusion v1.2.0
 
 **作者 / Author: Yunwo**
 
@@ -10,6 +10,10 @@ None of these features is fusion for its own sake — they exist for one purpose
 At first the internal SD card was getting fuller and fuller, but installing a game needed twice the space — so **MTP instant conversion** was born: it only needs room for one copy of the game on your SD card to convert it into the library.
 That still wasn't enough capacity, so **USB mounting** was born; its biggest win is that most large games can be played as long as your external HDD / USB drive isn't terrible.
 The other small features and the file manager were made along the way once we had an external drive attached, just to make things convenient.
+
+>
+> **v1.2.0 (2026-12-31)**: all cheat-related code removed from SeedFusion (built-in Cheat Engine/overlay, SFCE/.sfce parsing, /switch/seedswap/cheats scanning, cheat page, ...). Cheats moved to the standalone **NX2-Cheat** project: <https://github.com/yunwo-newbee/NX2-Cheat>. The release ships the **kaiHEN 1.0.0 USB plugin** (kaiHEN-1.0.0-nx2fork-USB-main-paths.zip, overwriting kaihen/bin/hen/main and kaihen/bin/ro/main). Previous two fixes are kept: Add Home (SD/Internal) only runs the install step when the same version is already in the library; .nup direct install to HOME no longer deletes the library copy (fixes missing icon/library entry after install); the 
+up_home.c direct fast path now needs a direct-nup-home marker. Only /switch/SeedFusion.nro is needed.
 
 > SeedFusion 1.0.0 is the successor of SeedSwap-MTP: a rewritten touch-first UI, file manager, Mods page, Home page tools and built-in Chinese/English switching. A few internal paths and logs still say `seedswap` to stay compatible with existing data directories.
 >
@@ -41,7 +45,7 @@ The other small features and the file manager were made along the way once we ha
 | **USB scan / convert / run from drive** | Superfloppy, MBR and GPT layouts. With an nx2-enabled kaiHEN, a game can stay on the drive while only its code is copied into a host slot |
 | **Fragmented exFAT speed-up** | Patches kaiHEN `usbms` so fragmented exFAT drives no longer fall back to slow cluster-by-cluster reads — USB game reads go from ~3 MiB/s to ~59 MiB/s |
 | **Mods** | The **Mods** page lists, installs and removes RomFS/LayeredFS mods; the built-in applet guard keeps controller changes, the software keyboard and pop-ups from freezing |
-| **Cheats** | Two ways: 1) switch the **Mods** page to **Cheats** for `.pchtxt` (multi-section, toggle each), `.ips/.ips32`, and `.sfce` live Cheat Engine configs (saved in-game, multi-select entries, auto-applied on game start) under `SD:/switch/seedswap/cheats/<Title ID>/`; press A to toggle, X to write into the game, restart to apply. 2) **Built-in in-game live cheat engine** (libinject Hub + Cheat Engine): automatically installed for every 64-bit game launched through a host; press `L + Down` in-game to open the Hub, then scan/filter/edit memory values with a numeric keypad. The top row of **Mods → Cheats** toggles it on/off (A) and cycles the open hotkey presets (X): `L + Down`, `ZL + Down`, `ZL + ZR`, `L + R + Down`, `L + R` |
+| **Cheats (moved out)** | Starting with SeedFusion v1.2.0 no cheat functionality ships in SeedFusion. Cheats now live in the standalone **NX2-Cheat** project: <https://github.com/yunwo-newbee/NX2-Cheat> (kaiHEN 1.0.0 plugin + injected helper + Ultrahand overlay; native `.txt` and `.sfce` files under `SD:/switch/sfcheat/cheats/<content TID>/`) |
 | **Saves** | The **Saves** page backs up and restores each game's save, with an automatic extra backup before overwriting |
 | **Home page tools** | Manage Home menu entries, hide/restore update prompts, repair broken entries |
 | **File manager** | Touch-driven copy, move, paste, create folder and delete across SD card and USB drives |
@@ -148,7 +152,7 @@ The first two provide nx2's RomFS redirection (running games straight from the d
 ### 4.5 Saves / Mods / Home / File manager
 - **Saves**: view, back up and restore saves; an extra backup is made automatically before overwriting.
 - **Mods**: install or remove mods from their folders; exit any running game before changing mods.
-- **In-game Cheat Engine**: SeedFusion automatically installs the built-in libinject Hub + Cheat Engine as a `subsdk` in the active host's `exefs/` (second-highest free slot; the highest stays reserved for the built-in stand-in). In any 64-bit game launched through a host, press `L + Down` to open the Hub → **Cheat Engine**: enter the current value on the numeric keypad → `First scan`, change the value in game, enter the new value → `Next scan`, pick a result with `use`, type the target value → `write value to selected`. Supports `u32 / u16 / u8`; scanning is chunked across frames so the game stays responsive. Open **Mods → Cheats**: the top **In-game Cheat Engine** row toggles the feature (A) and cycles hotkey presets (X), or tap the hotkey box; presets include `L + Down`, `ZL + Down`, `ZL + ZR`, `L + R + Down`, `L + R`.
+- **Cheats moved to NX2-Cheat**: SeedFusion no longer contains any cheat / Cheat Engine code. Install **NX2-Cheat** instead: <https://github.com/yunwo-newbee/NX2-Cheat> (shows `NX2-Cheat 1.0.0` in the Overlays list, requires kaiHEN 1.0.0; the `kaiHEN-1.0.0-nx2fork-USB-main-paths.zip` asset on the SeedFusion release page is the matching build).
 - **Home**: manage Home menu entries, hide/restore update prompts and repair entries.
 - **File manager**: touch-based copy, move, new folder and delete between the SD card and USB drives.
 

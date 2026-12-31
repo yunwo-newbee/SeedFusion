@@ -8,128 +8,6 @@
 #include "stand.h"
 #include "vfs_raw.h"
 
-extern const uint8_t seedfusion_overlay_nso[], seedfusion_overlay_nso_end[];
-
-#define OVERLAY_MARK "cheat-overlay.seedswap"
-#define OVERLAY_PLUGIN_INI "/kaihen/config/overlay.ini"
-
-typedef struct {
-    const char *label;
-    uint32_t mask;
-} OverlayHotkey;
-
-/* Must match the button bits in libinject's ounce_overlay.h. */
-static const OverlayHotkey kHotkeys[] = {
-    {"L + ↓",     (1u << 6) | (1u << 15)},
-    {"ZL + ↓",    (1u << 8) | (1u << 15)},
-    {"ZL + ZR",   (1u << 8) | (1u << 9)},
-    {"L + R + ↓", (1u << 6) | (1u << 7) | (1u << 15)},
-    {"L + R",     (1u << 6) | (1u << 7)},
-};
-#define HOTKEY_COUNT ((int)(sizeof(kHotkeys) / sizeof(kHotkeys[0])))
-
-bool overlay_enabled(void) {
-    char *t = read_text(VFS_SD, CONFIG_INI, 64 * 1024);
-    char v[16] = "";
-    bool on = !t || !ini_get(t, "cheat_overlay", v, sizeof(v)) || strcmp(v, "0");
-    free(t);
-    return on;
-}
-
-static bool config_write_key(const char *key, const char *value) {
-    char *t = read_text(VFS_SD, CONFIG_INI, 64 * 1024);
-    ini_text_set(&t, key, value);
-    bool ok = t && write_text(VFS_SD, CONFIG_INI, t);
-    if (!ok) app_log("ERROR config.ini %s not written: %s", key, vfs_last_error());
-    free(t);
-    return ok;
-}
-
-bool overlay_set_enabled(bool on) {
-    if (!config_write_key("cheat_overlay", on ? "1" : "0")) return false;
-    app_log("cheat overlay: %s", on ? "on" : "off");
-    return true;
-}
-
-int overlay_hotkey_count(void) { return HOTKEY_COUNT; }
-
-const char *overlay_hotkey_label(int index) {
-    if (index < 0 || index >= HOTKEY_COUNT) index = 0;
-    return kHotkeys[index].label;
-}
-
-uint32_t overlay_hotkey_mask(int index) {
-    if (index < 0 || index >= HOTKEY_COUNT) index = 0;
-    return kHotkeys[index].mask;
-}
-
-uint32_t overlay_current_hotkey_mask(void) {
-    char *t = read_text(VFS_SD, OVERLAY_PLUGIN_INI, 4096);
-    char v[24] = "";
-    uint32_t mask = 0;
-    if (t && ini_get(t, "key_combo", v, sizeof(v)))
-        mask = (uint32_t)strtoul(v, NULL, 0);
-    free(t);
-    return mask;
-}
-
-int overlay_hotkey_index(void) {
-    uint32_t mask = overlay_current_hotkey_mask();
-    for (int i = 0; mask && i < HOTKEY_COUNT; i++)
-        if (kHotkeys[i].mask == mask) return i;
-    char *t = read_text(VFS_SD, CONFIG_INI, 64 * 1024);
-    char v[16] = "";
-    int idx = t && ini_get(t, "cheat_hotkey", v, sizeof(v)) ? atoi(v) : 0;
-    free(t);
-    if (idx < 0 || idx >= HOTKEY_COUNT) idx = 0;
-    return idx;
-}
-
-bool overlay_set_hotkey_index(int index) {
-    if (index < 0 || index >= HOTKEY_COUNT) return false;
-    char val[16];
-    snprintf(val, sizeof(val), "%d", index);
-    if (!config_write_key("cheat_hotkey", val)) return false;
-
-    mkdirs(VFS_SD, "/kaihen/config");
-    char *t = read_text(VFS_SD, OVERLAY_PLUGIN_INI, 16 * 1024);
-    char mask[24];
-    snprintf(mask, sizeof(mask), "%u", (unsigned)kHotkeys[index].mask);
-    ini_text_set(&t, "key_combo", mask);
-    bool ok = t && write_text(VFS_SD, OVERLAY_PLUGIN_INI, t);
-    free(t);
-    if (!ok) {
-        app_log("ERROR cheat overlay: %s not written: %s", OVERLAY_PLUGIN_INI, vfs_last_error());
-        return false;
-    }
-    app_log("cheat overlay: hotkey %s (mask 0x%x)", kHotkeys[index].label, (unsigned)kHotkeys[index].mask);
-    return true;
-}
-
-void overlay_format_combo(uint32_t mask, char *out, size_t n) {
-    if (!out || !n) return;
-    out[0] = 0;
-    if (!mask) {
-        snprintf(out, n, "%s", kHotkeys[0].label);
-        return;
-    }
-    static const struct { uint32_t bit; const char *name; } kB[] = {
-        {1u << 6, "L"}, {1u << 7, "R"}, {1u << 8, "ZL"}, {1u << 9, "ZR"},
-        {1u << 4, "LS"}, {1u << 5, "RS"}, {1u << 0, "A"}, {1u << 1, "B"},
-        {1u << 2, "X"}, {1u << 3, "Y"}, {1u << 10, "+"}, {1u << 11, "-"},
-        {1u << 13, "↑"}, {1u << 15, "↓"}, {1u << 12, "←"}, {1u << 14, "→"},
-    };
-    size_t used = 0;
-    for (int i = 0; i < (int)(sizeof(kB) / sizeof(kB[0])) && used + 1 < n; i++) {
-        if (mask & kB[i].bit) {
-            int w = snprintf(out + used, n - used, "%s%s", used ? " + " : "", kB[i].name);
-            if (w > 0) used += (size_t)w;
-            if (used >= n) { out[n - 1] = 0; break; }
-        }
-    }
-    if (!out[0]) snprintf(out, n, "%s", kHotkeys[0].label);
-}
-
 static void read_mark(const char *dir, const char *file, char *module, size_t mn) {
     char p[224];
     snprintf(p, sizeof(p), "%s/%s", dir, file);
@@ -169,89 +47,207 @@ static bool same_bytes(const char *p, const uint8_t *want, size_t n) {
     return ok;
 }
 
-/* The stand-in takes the highest free module slot. The overlay always takes
- * the next free one below it, so a later language/temporary-storage switch
- * can add or move the stand-in without ever colliding with the overlay. */
-static int pick_overlay_slot(unsigned used_slots) {
-    int top = -1, second = -1;
-    for (int s = 9; s >= 0; s--) {
-        if (used_slots >> s & 1u) continue;
-        if (top < 0) top = s;
-        else { second = s; break; }
+/* kaiHEN 1.0.0's configuration file is a sectioned INI. Only the values
+ * SeedFusion needs are read here: [layeredfs] enabled, [modules] attach and
+ * the per-game [game.<TID>] attach override. Missing keys keep kaiHEN 1.0.0's
+ * defaults; malformed values are ignored like kaiHEN's own parser. */
+static bool kaihen_is_space(char c) {
+    return c == ' ' || c == '\t' || c == '\r';
+}
+
+static void kaihen_trim(const char **text, size_t *len) {
+    while (*len && kaihen_is_space((*text)[0])) {
+        (*text)++;
+        (*len)--;
     }
-    return second;
+    while (*len && kaihen_is_space((*text)[*len - 1])) (*len)--;
+}
+
+static bool kaihen_parse_bool(const char *text, size_t len, bool *out) {
+    kaihen_trim(&text, &len);
+    if ((len == 1 && text[0] == '1') || (len == 4 && !memcmp(text, "true", 4))) {
+        *out = true;
+        return true;
+    }
+    if ((len == 1 && text[0] == '0') || (len == 5 && !memcmp(text, "false", 5))) {
+        *out = false;
+        return true;
+    }
+    return false;
+}
+
+/* a is a 16-byte slice of an INI section header (not NUL-terminated). */
+static bool kaihen_hex16_equal(const char *a, const char *b) {
+    if (!a || !b || strlen(b) != 16) return false;
+    for (int i = 0; i < 16; i++) {
+        char ca = a[i], cb = b[i];
+        if (ca >= 'A' && ca <= 'F') ca = (char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'F') cb = (char)(cb - 'A' + 'a');
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
+/* Whether kaiHEN 1.0.0 will add its attach module to this game's LayeredFS
+ * view: on by default for every 64-bit game (Switch 1 and Switch 2), unless
+ * [layeredfs] enabled = 0, [modules] attach = 0, or the game's own section
+ * sets attach = 0. The module file must also be installed. */
+bool kaihen_attach_for(const char *dir, bool wide) {
+    if (!wide) return false;
+    bool is_dir = false;
+    if (pvfs_stat(VFS_SD, "/kaihen/bin/attach/subsdk", &is_dir, NULL) != 0 || is_dir)
+        return false;
+
+    char *cfg = read_text(VFS_SD, "/kaihen/config/kaihen.ini", 64 * 1024);
+    if (!cfg) return true; /* kaiHEN 1.0.0 default: attach on */
+
+    const char *base = strrchr(dir, '/');
+    base = base ? base + 1 : dir;
+    bool layeredfs_enabled = true;
+    bool modules_attach = true;
+    bool game_attach = true;
+    bool has_game_attach = false;
+    int section = 0; /* 0 other, 1 [layeredfs], 2 [modules], 3 this game */
+
+    for (const char *p = cfg; p && *p;) {
+        const char *eol = strchr(p, '\n');
+        size_t len = eol ? (size_t)(eol - p) : strlen(p);
+        for (size_t i = 0; i < len; i++) {
+            if (p[i] == ';' && (i == 0 || kaihen_is_space(p[i - 1]))) {
+                len = i;
+                break;
+            }
+        }
+        const char *s = p;
+        size_t n = len;
+        kaihen_trim(&s, &n);
+        if (n && s[0] != '#') {
+            if (s[0] == '[' && n >= 2 && s[n - 1] == ']') {
+                const char *sec = s + 1;
+                size_t sl = n - 2;
+                kaihen_trim(&sec, &sl);
+                if (sl == 9 && !memcmp(sec, "layeredfs", 9)) section = 1;
+                else if (sl == 7 && !memcmp(sec, "modules", 7)) section = 2;
+                else if (sl == 21 && !memcmp(sec, "game.", 5) && kaihen_hex16_equal(sec + 5, base))
+                    section = 3;
+                else section = 0;
+            } else {
+                const char *eq = memchr(s, '=', n);
+                if (eq) {
+                    const char *key = s;
+                    size_t kl = (size_t)(eq - s);
+                    const char *val = eq + 1;
+                    size_t vl = (size_t)(s + n - val);
+                    kaihen_trim(&key, &kl);
+                    bool on = false;
+                    if (kaihen_parse_bool(val, vl, &on)) {
+                        if (section == 1 && kl == 7 && !memcmp(key, "enabled", 7))
+                            layeredfs_enabled = on;
+                        else if (section == 2 && kl == 6 && !memcmp(key, "attach", 6))
+                            modules_attach = on;
+                        else if (section == 3 && kl == 6 && !memcmp(key, "attach", 6)) {
+                            game_attach = on;
+                            has_game_attach = true;
+                        }
+                    }
+                }
+            }
+        }
+        p = eol ? eol + 1 : NULL;
+    }
+    free(cfg);
+    if (!layeredfs_enabled) return false;
+    return has_game_attach ? game_attach : modules_attach;
+}
+
+/* A slot is taken when the game's own exefs.nsp has that subsdk, when a loose
+ * file in exefs/ already uses the name (another mod, a .stub, or a copy left
+ * from the previous game in this folder), or when the stand-in sits there.
+ * With no stand-in the highest free slot is left alone: it is where a stand-in
+ * or kaiHEN's Switch 2 attach module goes. If the only free slot is that last
+ * one, a Switch 2 game keeps it for the attach module instead of taking it. */
+static int pick_overlay_slot(unsigned busy, int stand_slot, bool keep_last_for_attach) {
+    int f[10], n = 0;
+    for (int s = 9; s >= 0; s--)
+        if (!(busy >> s & 1u) && s != stand_slot) f[n++] = s;
+    if (n == 0) return -1;
+    if (stand_slot < 0 && n >= 2) return f[1];
+    if (stand_slot < 0 && keep_last_for_attach) return -1;
+    return f[0];
+}
+
+/* Overlay builds carry libinject's log strings and SFCE's name; the exact
+ * bytes change between releases, so identify our file by those markers. */
+static bool overlay_path_ours(const char *path) {
+    return exefs_file_has_magic(path, "libinject") || exefs_file_has_magic(path, "SFCE") ||
+           exefs_file_has_magic(path, "SeedFusion");
+}
+
+static void drop_overlay_copies(const char *dir, const char *skip_a, const char *skip_b) {
+    exefs_drop_magic(dir, "libinject", skip_a, skip_b);
+    exefs_drop_magic(dir, "SFCE", skip_a, skip_b);
+    exefs_drop_magic(dir, "SeedFusion", skip_a, skip_b);
 }
 
 void overlay_clear(const char *dir) {
-    char old[16], p[224];
+    char old[16], stand[16], op[224], p[224];
     read_mark(dir, OVERLAY_MARK, old, sizeof(old));
-    if (old[0]) {
-        char stand[16];
-        read_mark(dir, STAND_MARK, stand, sizeof(stand));
-        if (!stand[0] || strcmp(old, stand))
-            delete_module(dir, old);
+    read_mark(dir, STAND_MARK, stand, sizeof(stand));
+    if (!slot_name_ok(stand)) stand[0] = 0;
+    if (slot_name_ok(old)) {
+        snprintf(op, sizeof(op), "%s/exefs/%s", dir, old);
+        /* Only remove the file when it is our module: a loose file with the
+         * same name may now be another mod's. */
+        if (overlay_path_ours(op) && (!stand[0] || strcmp(old, stand))) delete_module(dir, old);
         snprintf(p, sizeof(p), "%s/%s", dir, OVERLAY_MARK);
         bool d = false;
         if (pvfs_stat(VFS_SD, p, &d, NULL) == 0 && !d) pvfs_delete(VFS_SD, p);
     }
+    drop_overlay_copies(dir, NULL, stand);
 }
 
 bool overlay_apply(const char *dir, unsigned used_slots, bool wide) {
-    if (!overlay_enabled()) {
-        overlay_clear(dir);
-        return false;
-    }
-    if (!wide) {
-        char old[16];
-        read_mark(dir, OVERLAY_MARK, old, sizeof(old));
-        if (old[0]) app_log("cheat overlay: %s: removed (32-bit game cannot load the 64-bit module)", dir);
-        overlay_clear(dir);
-        return false;
-    }
-    const int slot = pick_overlay_slot(used_slots);
-    if (slot < 0) {
-        overlay_clear(dir);
-        app_log("cheat overlay: %s: no free module slot left (stand-in keeps the last one)", dir);
-        return false;
-    }
+    (void)used_slots;
+    (void)wide;
+    /* Old libinject/Cheat Engine subsdk injection is retired.  Only clean up
+     * files and markers left by earlier SeedFusion builds; games are launched
+     * without any SeedFusion cheat module in the process. */
+    overlay_clear(dir);
+    return false;
+}
 
-    char want[16], old[16], stand[16], folder[192], path[224], mark[224];
-    snprintf(want, sizeof(want), "subsdk%d", slot);
-    read_mark(dir, OVERLAY_MARK, old, sizeof(old));
-    read_mark(dir, STAND_MARK, stand, sizeof(stand));
+/* A /kaihen/contents/<title>/exefs folder that is not one of the managed
+ * hosts can still hold an old loose copy of our overlay or stand-in from an
+ * earlier build (or from the game being installed to HOME). kaiHEN loads
+ * every loose subsdk there, so our stray module would join a normal launch
+ * of that title and can stop it from starting. Drop only files that carry
+ * our markers; anything else in the folder belongs to someone else. */
+bool overlay_clean_foreign_strays(const char *dir) {
+    char folder[192], mark[240];
+    bool removed = false, d = false;
     snprintf(folder, sizeof(folder), "%s/exefs", dir);
-    snprintf(path, sizeof(path), "%s/%s", folder, want);
-    snprintf(mark, sizeof(mark), "%s/%s", dir, OVERLAY_MARK);
-
-    /* Move our own old slot out of the way unless the stand-in reused it. */
-    if (old[0] && strcmp(old, want)) {
-        if (!stand[0] || strcmp(old, stand))
-            delete_module(dir, old);
-        bool d = false;
-        if (pvfs_stat(VFS_SD, mark, &d, NULL) == 0 && !d) pvfs_delete(VFS_SD, mark);
+    VfsEntry *e = NULL;
+    int count = 0;
+    if (pvfs_list(VFS_SD, folder, &e, &count) == 0) {
+        for (int i = 0; i < count; i++) {
+            const char *nm = e[i].name;
+            if (e[i].is_dir) continue;
+            bool slot = !strncmp(nm, "subsdk", 6) && nm[6] >= '0' && nm[6] <= '9' && !nm[7];
+            if (!slot && strcmp(nm, "cheat-overlay.nso")) continue;
+            char p[240];
+            snprintf(p, sizeof(p), "%s/%s", folder, nm);
+            if (overlay_path_ours(p) || exefs_file_has_magic(p, "NX2STANDIN-")) {
+                if (pvfs_delete(VFS_SD, p) == 0) {
+                    app_log("cheat overlay: %s removed (stray module in a non-host folder)", p);
+                    removed = true;
+                }
+            }
+        }
     }
-
-    const uint8_t *blob = seedfusion_overlay_nso;
-    const size_t n = (size_t)(seedfusion_overlay_nso_end - blob);
-    bool d = false;
-    bool same = pvfs_stat(VFS_SD, path, &d, NULL) == 0 && !d && same_bytes(path, blob, n);
-    bool ok = mkdirs(VFS_SD, folder);
-    if (ok && !same) {
-        if (pvfs_stat(VFS_SD, path, &d, NULL) == 0 && !d) pvfs_delete(VFS_SD, path);
-        PVfsFile *f = pvfs_create(VFS_SD, path, (int64_t)n) == 0 ? pvfs_open(VFS_SD, path, true) : NULL;
-        ok = f && pvfs_write(f, 0, blob, n) == 0 && pvfs_flush(f) == 0;
-        if (f) pvfs_close(f);
-    }
-    char text[48];
-    snprintf(text, sizeof(text), "module=%s\n", want);
-    if (ok) ok = write_text(VFS_SD, mark, text);
-    if (!ok) {
-        if (pvfs_stat(VFS_SD, path, &d, NULL) == 0 && !d) pvfs_delete(VFS_SD, path);
-        if (pvfs_stat(VFS_SD, mark, &d, NULL) == 0 && !d) pvfs_delete(VFS_SD, mark);
-        app_log("ERROR cheat overlay: %s could not be written: %s", path, pvfs_last_error());
-        return false;
-    }
-    if (!same)
-        app_log("cheat overlay: %s installed (libinject + Cheat Engine, %u bytes)", path, (unsigned)n);
-    return true;
+    free(e);
+    snprintf(mark, sizeof(mark), "%s/" OVERLAY_MARK, dir);
+    if (pvfs_stat(VFS_SD, mark, &d, NULL) == 0 && !d) { pvfs_delete(VFS_SD, mark); removed = true; }
+    snprintf(mark, sizeof(mark), "%s/" STAND_MARK, dir);
+    if (pvfs_stat(VFS_SD, mark, &d, NULL) == 0 && !d) { pvfs_delete(VFS_SD, mark); removed = true; }
+    return removed;
 }

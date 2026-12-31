@@ -18,6 +18,10 @@ typedef struct {
 
 bool plat_init(void);
 void plat_exit(void);
+/* Writes the bundled SeedFusionGame loader, points game-next.txt at game_dir
+ * (an SD path beginning with /switch or /kaihen) and asks hbmenu's loader to
+ * chain-load SeedFusionGame.nro after this program exits. */
+bool plat_direct_launch(const char *game_dir, char *err, size_t errn);
 bool plat_loop(void);
 Canvas *plat_frame_begin(void);
 void plat_frame_end(void);

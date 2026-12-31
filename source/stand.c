@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "overlay.h"
 #include "vfs_raw.h"
 
 extern const uint8_t seedswap_standin_nso[], seedswap_standin_nso_end[];
@@ -236,6 +237,103 @@ static bool same_bytes(const char *p, const uint8_t *want, size_t n) {
     return ok;
 }
 
+static bool module_valid(const char *m) {
+    return m && !strncmp(m, "subsdk", 6) && m[6] >= '0' && m[6] <= '9' && !m[7];
+}
+
+/* Module name recorded in the overlay's mark ("" when none). */
+static void read_overlay_module(const char *dir, char *module, size_t mn) {
+    char p[224];
+    module[0] = 0;
+    snprintf(p, sizeof(p), "%s/%s", dir, OVERLAY_MARK);
+    char *t = read_text(VFS_SD, p, 512);
+    if (!t) return;
+    for (const char *l = t; *l;) {
+        const char *eol = strchr(l, '\n');
+        size_t len = eol ? (size_t)(eol - l) : strlen(l);
+        if (len > 7 && !strncmp(l, "module=", 7)) snprintf(module, mn, "%.*s", (int)(len - 7), l + 7);
+        l = eol ? eol + 1 : l + len;
+    }
+    free(t);
+    if (!module_valid(module)) module[0] = 0;
+}
+
+unsigned exefs_loose_slots(const char *dir, const char *skip_a, const char *skip_b) {
+    char folder[176];
+    snprintf(folder, sizeof(folder), "%s/exefs", dir);
+    VfsEntry *e = NULL;
+    int count = 0;
+    unsigned used = 0;
+    if (pvfs_list(VFS_SD, folder, &e, &count) == 0) {
+        for (int i = 0; i < count; i++) {
+            if (e[i].is_dir) continue;
+            const char *nm = e[i].name;
+            if (strncmp(nm, "subsdk", 6) || nm[6] < '0' || nm[6] > '9') continue;
+            const char *tail = nm + 7;
+            if (*tail && strcmp(tail, ".stub")) continue;
+            if ((skip_a && *skip_a && !strcmp(nm, skip_a)) || (skip_b && *skip_b && !strcmp(nm, skip_b))) continue;
+            used |= 1u << (nm[6] - '0');
+        }
+    }
+    free(e);
+    return used;
+}
+
+bool exefs_file_has_magic(const char *path, const char *magic) {
+    const size_t ml = magic ? strlen(magic) : 0;
+    PVfsFile *f = ml ? pvfs_open(VFS_SD, path, false) : NULL;
+    if (!f) return false;
+    int64_t sz = pvfs_size(f);
+    if (sz < (int64_t)ml || sz > (4 << 20)) {
+        pvfs_close(f);
+        return false;
+    }
+    uint8_t *buf = malloc((size_t)sz);
+    size_t got = 0;
+    const bool ok = buf && pvfs_read(f, 0, buf, (size_t)sz, &got) == 0 && got == (size_t)sz;
+    pvfs_close(f);
+    bool found = false;
+    if (ok)
+        for (size_t i = 0; i + ml <= got; i++)
+            if (buf[i] == (uint8_t)magic[0] && !memcmp(buf + i, magic, ml)) {
+                found = true;
+                break;
+            }
+    free(buf);
+    return found;
+}
+
+void exefs_drop_magic(const char *dir, const char *magic, const char *skip_a, const char *skip_b) {
+    char folder[176];
+    snprintf(folder, sizeof(folder), "%s/exefs", dir);
+    VfsEntry *e = NULL;
+    int count = 0;
+    if (pvfs_list(VFS_SD, folder, &e, &count) != 0) {
+        free(e);
+        return;
+    }
+    for (int i = 0; i < count; i++) {
+        const char *nm = e[i].name;
+        if (e[i].is_dir || strncmp(nm, "subsdk", 6) || nm[6] < '0' || nm[6] > '9' || nm[7]) continue;
+        if ((skip_a && *skip_a && !strcmp(nm, skip_a)) || (skip_b && *skip_b && !strcmp(nm, skip_b))) continue;
+        char p[224];
+        snprintf(p, sizeof(p), "%s/%s", folder, nm);
+        if (exefs_file_has_magic(p, magic)) pvfs_delete(VFS_SD, p);
+    }
+    free(e);
+}
+
+/* All stand-in builds carry this marker; the per-game patch only changes data
+ * after it, so this identifies our module in any slot and any build. */
+#define STAND_MAGIC "NX2STANDIN-"
+
+static bool stand_file_ours(const char *dir, const char *module) {
+    if (!module_valid(module)) return false;
+    char p[224];
+    snprintf(p, sizeof(p), "%s/exefs/%s", dir, module);
+    return exefs_file_has_magic(p, STAND_MAGIC);
+}
+
 static void drop_all(const char *dir, const char *module) {
     char p[200];
     remove_module(dir, module);
@@ -251,10 +349,18 @@ bool stand_marked(const char *dir) {
 
 void stand_clear(const char *dir, const char *owner) {
     char module[16], owners[256];
-    if (!mark_read(dir, module, sizeof(module), owners, sizeof(owners)) || !owner_in(owners, owner)) return;
+    if (!mark_read(dir, module, sizeof(module), owners, sizeof(owners))) {
+        exefs_drop_magic(dir, STAND_MAGIC, NULL, NULL); /* strays left without a mark */
+        return;
+    }
+    if (!owner_in(owners, owner)) return;
     owner_drop(owners, owner);
-    if (owners[0] && mark_write(dir, module, owners)) return;
+    if (owners[0] && mark_write(dir, module, owners)) {
+        exefs_drop_magic(dir, STAND_MAGIC, module, NULL);
+        return;
+    }
     drop_all(dir, module);
+    exefs_drop_magic(dir, STAND_MAGIC, NULL, NULL);
     app_log("stand-in: %s/exefs/%s removed", dir, module);
 }
 
@@ -278,19 +384,41 @@ bool stand_apply(const char *dir, const uint8_t *game, size_t gn, const uint8_t 
         app_log("stand-in: %s: 32-bit game, temporary storage cannot be served by the 64-bit stand-in", dir);
     if (!wide && saves_dir && saves_dir[0])
         app_log("stand-in: %s: 32-bit game, saves stay swapped with the title's (the 64-bit stand-in can't run)", dir);
+    /* Slots taken by the game itself (exefs.nsp), by loose files already in
+     * exefs/ (another mod's subsdkN, a .stub, a copy left from the previous
+     * game in this folder), and by the overlay's recorded slot. Our own
+     * marked stand-in file is excluded so it never blocks itself. */
+    char module[16] = "", owners[256] = "";
+    bool had = mark_read(dir, module, sizeof(module), owners, sizeof(owners)) && module_valid(module);
+    if (!had) module[0] = owners[0] = 0;
+    /* The recorded module only belongs to us while the file still holds one
+     * of our builds; a foreign file with the same name counts as occupied. */
+    const bool had_ours = had && stand_file_ours(dir, module);
+    char ov_mod[16];
+    read_overlay_module(dir, ov_mod, sizeof(ov_mod));
+    /* Remove every other stand-in copy in this folder first (older slot,
+     * older build, another game's leftover). They are all our own module,
+     * and once a game has native subsdk modules in low slots, even one stray
+     * loose subsdkN replaces the game's own module of that name and stops
+     * it from starting. */
+    exefs_drop_magic(dir, STAND_MAGIC, had_ours ? module : NULL, ov_mod);
+    const unsigned native = used_slots & 0x3ffu;
+    const unsigned loose = exefs_loose_slots(dir, had_ours ? module : "", ov_mod);
+    unsigned busy = native | loose;
+    if (ov_mod[0]) busy |= 1u << (ov_mod[6] - '0');
     int slot = 9;
-    while (slot >= 0 && used_slots >> slot & 1) slot--;
+    while (slot >= 0 && (busy >> slot & 1)) slot--;
     if ((!missing && !want_lang && !want_saves && !want_temp) || slot < 0) {
         if ((missing || want_saves || want_temp) && slot < 0)
-            app_log("stand-in: %s: the game uses every module slot, so none is left for it", dir);
+            app_log("stand-in: %s: no free module slot (native=0x%03x loose=0x%03x overlay=%s)", dir, native, loose,
+                    ov_mod[0] ? ov_mod : "none");
         stand_clear(dir, owner);
         return false;
     }
-    char module[16], owners[256], want[16], folder[176], p[200];
+    char want[16], folder[176], p[200];
     snprintf(want, sizeof(want), "subsdk%d", slot);
-    bool had = mark_read(dir, module, sizeof(module), owners, sizeof(owners));
     if (had && strcmp(module, want)) {
-        remove_module(dir, module);
+        if (had_ours) remove_module(dir, module);
         owners[0] = 0;
     }
     if (!had) owners[0] = 0;
@@ -299,6 +427,8 @@ bool stand_apply(const char *dir, const uint8_t *game, size_t gn, const uint8_t 
                             want_saves ? saves_dir : NULL, want_saves ? saves_title : 0, &n);
     snprintf(folder, sizeof(folder), "%s/exefs", dir);
     snprintf(p, sizeof(p), "%s/%s", folder, want);
+    /* Any stand-in copy in another slot would load beside this one; drop them. */
+    exefs_drop_magic(dir, STAND_MAGIC, want, ov_mod);
     bool d = false, ok = m && mkdirs(VFS_SD, folder);
     bool same = false;
     if (ok && pvfs_stat(VFS_SD, p, &d, NULL) == 0) same = !d && same_bytes(p, m, n);

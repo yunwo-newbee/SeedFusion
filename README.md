@@ -1,4 +1,4 @@
-# SeedFusion v1.1.1
+# SeedFusion v1.2.0
 
 **English: [README.en.md](README.en.md)**
 
@@ -9,6 +9,11 @@ Switch 2 上的一个自制工具（NRO）：**电脑投包 / 卡上包 → 自�
 起初是机内SD卡容量越来越小了，但是想要安装游戏就需要双倍大的空间，于是MTP即时转换功能诞生了，它只要求你的SD卡有一份游戏空间就可转化进游戏库。
 但是感觉SD卡容量还是不够用，于是USB挂载功能诞生了，它解决最大痛点就是大部分大游戏只要你外接硬盘/U盘不是太烂，就可以进行游玩。
 其他小功能/文件管理器也是有了外接硬盘顺手做的，方便操作。
+
+> **v1.2.0（2026-12-31）**：移除全部金手指相关功能代码（内置 Cheat Engine/overlay、SFCE/.sfce 与 /switch/seedswap/cheats 扫描、金手指页等），金手指独立为 **NX2-Cheat**：<https://github.com/yunwo-newbee/NX2-Cheat> 。配套 **kaiHEN 1.0.0 USB 插件**（Release 附件 kaiHEN-1.0.0-nx2fork-USB-main-paths.zip，覆盖 kaihen/bin/hen/main 与 kaihen/bin/ro/main）。保留此前两版修复：Add Home (SD/机身) 仅当库中已有同版本时进行入库/安装步骤；.nup 直装 HOME 不再删除库副本，修复安装后图标/游戏库条目丢失问题。
+up_home.c 直装快速通道默认需 direct-nup-home 标记才启用。
+ro 只需 /switch/SeedFusion.nro。
+ 详情见 CHANGELOG。
 
 > SeedFusion 1.0.0 是原 SeedSwap-MTP 的延续（全新重写的界面与触摸交互、文件管理器、模组页、主页管理、
 > 内置中英文切换等）。软件内部部分文件名、日志、配置路径仍沿用 `seedswap` 字样，用于兼容旧数据目录。
@@ -45,7 +50,7 @@ Switch 2 上的一个自制工具（NRO）：**电脑投包 / 卡上包 → 自�
 | **U 盘扫描 / 转换 / 直跑** | 支持整盘卷、MBR、GPT；装好带 nx2 的 kaiHEN 后，游戏本体留在 U 盘、仅代码拷入宿主目录即可直接运行 |
 | **exFAT 碎片盘优化** | 修正 kaiHEN `usbms` 对碎片 exFAT 的读取回退，U 盘游戏读取从约 3 MiB/s 提升到约 59 MiB/s |
 | **模组管理** | 「模组」页统一查看、安装/移除游戏 RomFS/LayeredFS 模组；内置 applet guard，换手柄/软键盘/弹窗不再卡死 |
-| **金手指** | 两种方式：1）「模组」页切到「金手指」，支持 `SD:/switch/seedswap/cheats/<标题 ID>/` 下的 `.pchtxt`（多段可单独开关）、`.ips/.ips32` 与 Cheat Engine 保存的 `.sfce` 实时配置（可多选条目，启动游戏后自动加载），按 A 开关、按 X 写入游戏，重启生效；2）**内置游戏内实时金手指**（libinject Hub + Cheat Engine），通过宿主运行的 64 位游戏自动安装；在「模组 → 金手指」第一行可开关和切换组合键（`L + ↓` / `ZL + ↓` / `ZL + ZR` / `L + R + ↓` / `L + R`）；游戏中按对应热键打开 Hub，可直接按数值搜索/筛选/改写内存 |
+| **金手指（已独立）** | SeedFusion v1.2.0 起不再包含任何金手指功能，全部迁移到独立项目 **NX2-Cheat**：<https://github.com/yunwo-newbee/NX2-Cheat>（kaiHEN 1.0.0 插件 + 注入式内存助手 + Ultrahand 弹出层，支持 `SD:/switch/sfcheat/cheats/<内容TID>/` 下的原生 `.txt` 与 `.sfce`） |
 | **存档管理** | 「存档」页查看、备份、恢复各游戏存档，操作前自动另存备份 |
 | **主页管理** | 「主页」页管理 Switch 主页的游戏条目与更新提示、修复主页条目、启动自制程序 |
 | **文件管理器** | 触摸操作，支持 SD 卡与 U 盘文件的复制、移动、粘贴、新建目录、删除、可操作外接硬盘 |
@@ -154,7 +159,7 @@ Switch 2 上的一个自制工具（NRO）：**电脑投包 / 卡上包 → 自�
 ### 5. 存档 / 模组 / 主页 / 文件管理
 - **存档页**：查看、备份、恢复存档；覆盖前会自动再备份一份。
 - **模组页**：安装或移除已放入对应目录的模组；修改模组前请先退出正在运行的游戏。
-- **游戏内实时金手指**：SeedFusion 会把内置的 libinject Hub + Cheat Engine 自动写入当前宿主的 `exefs`（固定在次高空闲 `subsdk` 槽位，`subsdk9` 留给 stand-in）。「模组 → 金手指」最上方有 **游戏内实时金手指** 设置行：按 A 开关；按 X 在 `L + ↓`、`ZL + ↓`、`ZL + ZR`、`L + R + ↓`、`L + R` 预设热键间切换（也可点右侧组合键框）。通过宿主运行任意 64 位游戏时，按对应热键打开 Hub → 选择 **Cheat Engine**：用数字键盘输入当前数值 → `First scan`，回游戏让数值变化 → 输入新数值 → `Next scan` 筛选 → 结果里点 `use` → 输入目标值 → `write value to selected`。支持 `u32 / u16 / u8`，搜索按帧分块进行，不会卡死游戏。
+- **金手指已独立为 NX2-Cheat**：SeedFusion 不再内置任何金手指 / Cheat Engine 代码。需要金手指请安装 **NX2-Cheat**：<https://github.com/yunwo-newbee/NX2-Cheat>（Overlays 列表显示 `NX2-Cheat 1.0.0`，需要 kaiHEN 1.0.0；SeedFusion 发布页附带的 `kaiHEN-1.0.0-nx2fork-USB-main-paths.zip` 即配套版本）。
 - **主页页**：管理主页游戏条目、隐藏/恢复更新提示、修复主页条目。
 - **文件管理器**：触摸操作，可在 SD 卡与 U 盘之间复制、移动、新建文件夹、删除文件。
 
