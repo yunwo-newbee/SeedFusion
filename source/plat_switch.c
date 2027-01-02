@@ -889,6 +889,88 @@ static bool erpt_field(const uint8_t *b, size_t n, const char *key, char *out, s
     return false;
 }
 
+/* kaiHEN's creport files the crash record (registers, backtrace, faulting instructions, module map) as
+ * the "crash-report.txt" attachment of its erpt report. Read that attachment for the newest report and
+ * keep it beside error-report-latest.bin, so a crash can be located from the SD card. */
+static void erpt_save_crash_attachment(Service *reader, const ErptReportId *rid, const char *code, int ridx) {
+    Service mgr;
+    if (R_FAILED(serviceDispatch(reader, 1, .out_num_objects = 1, .out_objects = &mgr))) return;
+    uint8_t infos[10 * 0x3c];
+    memset(infos, 0, sizeof(infos));
+    u32 count = 0;
+    Result rc = serviceDispatchInOut(&mgr, 6, *rid, count, .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
+                                     .buffers = {{infos, sizeof(infos)}});
+    const uint8_t *first = infos;
+    if (R_FAILED(rc)) {
+        /* firmware before 20.0.0: GetAttachmentListDeprecated returns AttachmentList in one buffer */
+        uint8_t alist[8 + 5 * 0x3c];
+        memset(alist, 0, sizeof(alist));
+        rc = serviceDispatchIn(&mgr, 5, *rid, .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
+                               .buffers = {{alist, sizeof(alist)}});
+        if (R_FAILED(rc)) {
+            serviceClose(&mgr);
+            app_log("error report %s: no attachment list (rc=%08x)", code, (unsigned)rc);
+            return;
+        }
+        count = erpt_rd32(alist);
+        first = alist + 8;
+    }
+    serviceClose(&mgr);
+    if (count > 10) count = 10;
+    app_log("error report %s: %u attachment(s), info0 name %02x %02x %02x %02x %02x %02x %02x %02x", code,
+            (unsigned)count, first[0x1c], first[0x1d], first[0x1e], first[0x1f], first[0x20], first[0x21], first[0x22], first[0x23]);
+    char meta[SS_PATH_MAX + 40];
+    snprintf(meta, sizeof(meta), "%s/erpt-attachments-%d.bin", SS_CONFIG, ridx);
+    fsFsDeleteFile(&g_sd, meta);
+    if (R_SUCCEEDED(fsFsCreateFile(&g_sd, meta, 0x30 + count * 0x3c, 0))) {
+        FsFile mf;
+        if (R_SUCCEEDED(fsFsOpenFile(&g_sd, meta, FsOpenMode_Write, &mf))) {
+            uint8_t hdr[0x30];
+            memset(hdr, 0, sizeof(hdr));
+            memcpy(hdr, &count, 4);
+            fsFileWrite(&mf, 0, hdr, sizeof(hdr), FsWriteOption_None);
+            fsFileWrite(&mf, 0x30, first, count * 0x3c, FsWriteOption_Flush);
+            fsFileClose(&mf);
+        }
+    }
+    for (u32 i = 0; i < count; i++) {
+        const uint8_t *ai = first + i * 0x3c;
+        Service att;
+        if (R_FAILED(serviceDispatch(reader, 2, .out_num_objects = 1, .out_objects = &att))) {
+            app_log("error report %s: OpenAttachment %u failed", code, (unsigned)i);
+            continue;
+        }
+        ErptReportId aid;
+        memcpy(aid.b, ai, sizeof(aid.b));
+        rc = serviceDispatchIn(&att, 0, aid);
+        s64 size = 0;
+        if (R_SUCCEEDED(rc)) rc = serviceDispatchOut(&att, 5, size);
+        if (R_SUCCEEDED(rc) && size > 0 && size <= 0x200000) {
+            uint8_t *buf = malloc((size_t)size);
+            u32 got = 0;
+            if (buf && R_SUCCEEDED(rc = serviceDispatchOut(&att, 1, got, .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
+                                                           .buffers = {{buf, (size_t)size}})) && got <= (u32)size) {
+                char p[SS_PATH_MAX + 40];
+                snprintf(p, sizeof(p), "%s/erpt-attach-%d-%u.bin", SS_CONFIG, ridx, (unsigned)i);
+                fsFsDeleteFile(&g_sd, p);
+                if (R_SUCCEEDED(fsFsCreateFile(&g_sd, p, got, 0))) {
+                    FsFile f;
+                    if (R_SUCCEEDED(fsFsOpenFile(&g_sd, p, FsOpenMode_Write, &f))) {
+                        fsFileWrite(&f, 0, buf, got, FsWriteOption_Flush);
+                        fsFileClose(&f);
+                        app_log("error report %s: attachment %u %u byte(s) saved to %s", code, (unsigned)i, (unsigned)got, p);
+                    }
+                }
+            }
+            free(buf);
+        } else if (R_FAILED(rc)) {
+            app_log("error report %s: attachment %u open/read failed rc=%08x", code, (unsigned)i, (unsigned)rc);
+        }
+        serviceDispatch(&att, 4);
+        serviceClose(&att);
+    }
+}
+
 int plat_error_reports(ErrorReport *out, int max) {
     Service reader, mgr;
     if (R_FAILED(smGetService(&reader, "erpt:r"))) return -1;
@@ -931,6 +1013,21 @@ int plat_error_reports(ErrorReport *out, int max) {
             if (!erpt_field(body, got, "ErrorCode", e->code, sizeof(e->code))) snprintf(e->code, sizeof(e->code), "?");
             if (!erpt_field(body, got, "ApplicationID", e->program, sizeof(e->program)))
                 erpt_field(body, got, "ProgramId", e->program, sizeof(e->program));
+            if (n == 0) {
+                // (the newest report in full: ErrorCode, ApplicationID and what else the system kept, for the log)
+                char p[SS_PATH_MAX + 40];
+                snprintf(p, sizeof(p), "%s/error-report-latest.bin", SS_CONFIG);
+                fsFsDeleteFile(&g_sd, p);
+                if (R_SUCCEEDED(fsFsCreateFile(&g_sd, p, got, 0))) {
+                    FsFile f;
+                    if (R_SUCCEEDED(fsFsOpenFile(&g_sd, p, FsOpenMode_Write, &f))) {
+                        fsFileWrite(&f, 0, body, got, FsWriteOption_Flush);
+                        fsFileClose(&f);
+                        app_log("error report: %u byte(s) saved to %s", (unsigned)got, p);
+                    }
+                }
+            }
+            erpt_save_crash_attachment(&reader, &id, e->code, n);
             n++;
         }
     }
@@ -2266,3 +2363,6 @@ bool plat_keyboard(const char *guide, const char *initial, char *out, size_t out
     swkbdClose(&kbd);
     return R_SUCCEEDED(rc) && out[0];
 }
+
+
+

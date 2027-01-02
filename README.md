@@ -1,4 +1,4 @@
-# SeedFusion v1.2.0
+# SeedFusion v1.2.1
 
 **English: [README.en.md](README.en.md)**
 
@@ -9,6 +9,8 @@ Switch 2 上的一个自制工具（NRO）：**电脑投包 / 卡上包 → 自�
 起初是机内SD卡容量越来越小了，但是想要安装游戏就需要双倍大的空间，于是MTP即时转换功能诞生了，它只要求你的SD卡有一份游戏空间就可转化进游戏库。
 但是感觉SD卡容量还是不够用，于是USB挂载功能诞生了，它解决最大痛点就是大部分大游戏只要你外接硬盘/U盘不是太烂，就可以进行游玩。
 其他小功能/文件管理器也是有了外接硬盘顺手做的，方便操作。
+
+> **v1.2.1（2027-01-02）**：修复代码型 mod 在 kaiHEN 1.0.0 宿主路线下的读档崩溃（2168-0001）：按 kaiHEN 实际 4K 页对齐布局动态计算 sdk 前额外模块偏移并重编码 mod 的跨模块跳转；特斯拉 overlay 插件增减不影响，kaiHEN 游戏模块插件增减后重新内置 mod 即可自动适配。同时让 NACP 外部版本号随 `APP_VERSION` 正确重建（由 1.1.2 更正为 1.2.1，界面/日志同步），并保留 erpt `crash-report.txt` 附件与 standin 存档追踪日志。
 
 > **v1.2.0（2026-12-31）**：移除全部金手指相关功能代码（内置 Cheat Engine/overlay、SFCE/.sfce 与 /switch/seedswap/cheats 扫描、金手指页等），金手指独立为 **NX2-Cheat**：<https://github.com/yunwo-newbee/NX2-Cheat> 。配套 **kaiHEN 1.0.0 USB 插件**（Release 附件 kaiHEN-1.0.0-nx2fork-USB-main-paths.zip，覆盖 kaihen/bin/hen/main 与 kaihen/bin/ro/main）。保留此前两版修复：Add Home (SD/机身) 仅当库中已有同版本时进行入库/安装步骤；.nup 直装 HOME 不再删除库副本，修复安装后图标/游戏库条目丢失问题。
 up_home.c 直装快速通道默认需 direct-nup-home 标记才启用。

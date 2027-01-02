@@ -1,5 +1,15 @@
 # 更新日志 / Changelog
 
+## v1.2.1 (2027-01-02) — 代码型 mod 跨模块跳转修复（火焰纹章读档崩溃）、外部版本号同步
+
+- **修复代码型 mod 在 kaiHEN 宿主路线下的读档崩溃（2168-0001）**：
+  - 原因：SeedFusion 计算 kaiHEN 额外模块把 sdk 向后推的偏移时，把每个模块大小按 64K 对齐累加；kaiHEN/Loader 实际按 4K 页对齐连续排布。多出来的 `0x22000` 使 mod 中所有重编码的跨 sdk 跳转目标偏高，触发读档路径调用时落到 sdk 代码段之外（《Fire Emblem: Fortune's Weave》+ `FE-WLQS-0.8.1` 实测 PC=`sdk+0x89f990`，实际目标 `sdk+0x87d990`）。
+  - 修复：改为按 4K 页对齐计算模块布局与额外模块占用；每次内置 mod 时动态读取 kaiHEN 布局（loose exefs 模块、attach 模块、`hen-log.txt` 记录的插件 core/plugins、`exceptions.txt`），按实际 NSO 镜像大小求和并重编码 mod 补丁中跨 sdk 的 B/BL/ADRP/ADR/LDR 指令。特斯拉/Tesla overlay（`.ovl`）不属于游戏模块，增减不影响；kaiHEN 游戏模块插件（如 NX2-Cheat）增减后重新内置一次 mod 即自动适配，不再写死布局。
+  - 修复 mod 覆盖 SeedFusion 固定在 sdk 代码页尾部的钩子时的恢复逻辑（恢复原指令 / 版本号修复改为内联），保留版本修复不被 mod 覆盖。
+- **版本号同步**：`APP_VERSION` 升至 1.2.1（`SEEDSWAP_VERSION` 仍为 1.14.0）；修复 `SeedFusion.nacp` 未随 Makefile 版本重建导致 HOME/hbmenu 外部显示仍是 1.1.2 的问题，界面、NACP、日志与更新检查统一为 1.2.1。
+- **诊断日志增强**：启动时读取 erpt 错误报告并保存 `error-report-latest.bin`，同时抓取 kaiHEN creport 的 `crash-report.txt` 等附件到 `/config/seedswap/erpt-attach-*.bin`；standin 存档请求追踪写入 `/switch/seedswap/standin-trace.log`（上限 96KB/3000 行）；mod 内置日志列出每个额外模块的 sdk 偏移、模块布局与逐条跨模块重编码记录，便于后续排查。修复 standin 追踪打开存档目录时误关共享 `save_sd` 句柄导致进游戏即崩的问题。
+- **发布包**：仅需覆盖 `SD:/switch/SeedFusion.nro`（`SeedFusion-v1.2.1.zip`，单文件）；kaiHEN 1.0.0 USB 插件与 v1.2.0 相同，无需重复替换。
+
 ## v1.2.0 (2026-12-31) — 移除全部金手指功能，金手指独立为 NX2-Cheat
 
 - **移除金手指相关功能代码**：删除 SeedFusion 前端里的「金手指」页与金手指列表/开关/重命名/删除、`.sfce` 与 `cheats` 目录扫描、SFCE/CE 记录结构、内置 Cheat Engine/overlay 嵌入（`overlaymod.S`、`overlay/cheat-overlay.nso`）、金手指热键/设置项与相关中英文文案。保留一次性旧模块清理（`overlay_clear`/`overlay_clean_foreign_strays`），仅用于删除旧版本 SeedFusion 写入宿主目录的残留 subsdk，避免升级后游戏崩溃；不再注入任何模块。

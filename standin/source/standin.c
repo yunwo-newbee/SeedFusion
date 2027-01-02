@@ -650,6 +650,13 @@ static Handle save_sd;  // the SD card's file system
 static int temp_state;  // 0: no folder set; 1: served; 2: a folder set, and the card not reached
 static u8 save_lock;
 
+// (a trace of what the game asks of its saves, written to the card on the SD
+// card while a save folder is served: seedfusion's standin-trace.log)
+static void saveTraceOpen(void);
+static void saveTraceSay(const char* fmt, u64 a, u64 b, u64 c);
+static void saveTraceSay4(const char* fmt, u64 a, u64 b, u64 c, u64 d);
+static void saveTraceSay6(const char* fmt, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f);
+
 static void saveTake(void) {
     // (a moment's sleep after a few tries: a yield alone never lets a thread of lower priority on the same core go on)
     for (u32 tries = 0; __atomic_test_and_set(&save_lock, __ATOMIC_ACQUIRE); tries++) svcSleepThread(tries < 4 ? 0 : 100000);
@@ -717,10 +724,16 @@ static int saveUser(u64 lo, u64 hi, int cache) {
             for (; save_users[at].prefix[n]; n++) parent[n] = save_users[at].prefix[n];
             parent[n - 5] = 0;
             const Result rc = saveMkdir(parent);
-            if (R_FAILED(rc) && RESULT_VALUE(rc) != 0x402) return -1;
+            if (R_FAILED(rc) && RESULT_VALUE(rc) != 0x402) {
+                saveTraceSay("mkdir fail path=%s rc=%x", (u64)(uintptr_t)parent, (u64)(u32)rc, 0);
+                return -1;
+            }
         }
         const Result rc = saveMkdir(save_users[at].prefix);
-        if (R_FAILED(rc) && RESULT_VALUE(rc) != 0x402) return -1;
+        if (R_FAILED(rc) && RESULT_VALUE(rc) != 0x402) {
+            saveTraceSay("mkdir fail path=%s rc=%x", (u64)(uintptr_t)save_users[at].prefix, (u64)(u32)rc, 0);
+            return -1;
+        }
         save_users[at].ready = 1;
     }
     return at;
@@ -853,6 +866,7 @@ static u32 saveSend(u8* m, u64 size, Handle to, int user_buffer) {
 __attribute__((noinline)) static u32 saveDomain(u8* m, u64 size, int user_buffer, HipcParsedRequest* req, u8* d, u32 object) {
     const u32 at = object & 0xFFFF;
     if (at >= SAVE_SLOTS || save_slots[at].kind == SaveFree) {
+        saveTraceSay("dom bad at=%u", (u64)at, 0, 0);
         saveAnswerDomain(m, SAVE_NONE, 0, 0, 0);
         return 0;
     }
@@ -866,9 +880,13 @@ __attribute__((noinline)) static u32 saveDomain(u8* m, u64 size, int user_buffer
     const u64 limit = user_buffer ? size : 0x100;
     if (end > m + limit || d + 32 > end || req->meta.num_data_words < 8 ||
         (fs && !savePaths(req, save_users[save_slots[at].user % (SAVE_USERS + 1)].prefix, paths))) {
+        saveTraceSay("dom badreq at=%u fs=%u", (u64)at, (u64)fs, 0);
         saveAnswerDomain(m, SAVE_NONE, 0, 0, 0);
         return 0;
     }
+    const u32 dcmd = d + 32 <= end ? rd32(d + 24) : 0;
+    const u64 da = d + 48 <= end ? rd64(d + 32) : 0;
+    const u64 db = d + 48 <= end ? rd64(d + 40) : 0;
     const u32 token = rd32(d + 12);  // (a request with a context: its token goes with it)
     for (u8* p = d; p + 16 < end; p++) p[0] = p[16];
     put32(d + 12, token);
@@ -901,6 +919,13 @@ __attribute__((noinline)) static u32 saveDomain(u8* m, u64 size, int user_buffer
             made = 0x4E580000u | (u32)slot;
         }
     }
+    if (fs)
+        saveTraceSay4("dom fs at=%u cmd=%u path=%s res=%x", (u64)at, (u64)dcmd, (u64)(uintptr_t)paths[0], (u64)result);
+    else {
+        saveTraceSay6("dom obj at=%u cmd=%u off=%x size=%x res=%x raw=%u", (u64)at, (u64)dcmd, da, db, (u64)result,
+                      (u64)raw_size);
+        if (made) saveTraceSay("dom  made=%x", (u64)made, 0, 0);
+    }
     saveAnswerDomain(m, result, raw, raw_size, made);
     return 0;
 }
@@ -922,19 +947,45 @@ __attribute__((noinline)) static u32 saveSession(u8* m, u64 size, int user_buffe
         if (cmd == 3) return saveSend(m, size, save_sd, user_buffer);
         if (cmd == 2 || cmd == 4) {
             const int slot = saveSlot(SaveFs, save_slots[at].user, 0);
+            saveTraceSay("sess copy cmd=%u slot=%u", (u64)cmd, (u64)(slot < 0 ? 0xffffffffu : (u32)slot), 0);
             if (slot < 0) saveAnswerPlain(m, SAVE_NONE, 0);
             else saveAnswerPlain(m, 0, 0x50000000u | (u32)slot);
             return 0;
         }
+        saveTraceSay("sess other cmd=%u", (u64)cmd, 0, 0);
         saveAnswerPlain(m, SAVE_NONE, 0);
         return 0;
     }
     char paths[2][0x301];
+    const u8* sd0 = saveData(m, &req);
+    const u64 slim = user_buffer ? size : 0x100;
+    const u32 scmd = sd0 + 16 <= m + slim && rd32(sd0) == SFCI ? rd32(sd0 + 8) : ~0u;
+    char said[0x100];
+    said[0] = 0;
+    if (req.meta.num_send_statics) {
+        const char* sa = hipcGetStaticAddress((HipcStaticDescriptor*)&req.data.send_statics[0]);
+        if (sa) {
+            u32 j = 0;
+            for (; j < sizeof said - 1 && sa[j]; j++) said[j] = sa[j];
+            said[j] = 0;
+        }
+    }
     if (!savePaths(&req, save_users[save_slots[at].user % (SAVE_USERS + 1)].prefix, paths)) {
+        saveTraceSay4("fs pathfail at=%u cmd=%u path=%s len=%x", (u64)at, (u64)scmd, (u64)(uintptr_t)said, 0);
         saveAnswerPlain(m, SAVE_NONE, 0);
         return 0;
     }
-    return saveSend(m, size, save_sd, user_buffer);
+    const u32 rc = saveSend(m, size, save_sd, user_buffer);
+    if (R_SUCCEEDED(rc)) {
+        const HipcResponse answer = hipcParseResponse(m);
+        const u8* words = (const u8*)answer.data_words;
+        const u8* s = m + (((u64)(words - m) + 15) & ~15ull);
+        const u32 result = s + 12 <= m + slim && rd32(s) == SFCO ? rd32(s + 8) : SAVE_NONE;
+        saveTraceSay("fs cmd=%u path=%s res=%x", (u64)scmd, (u64)(uintptr_t)said, (u64)result);
+    } else {
+        saveTraceSay("fs cmd=%u sendrc=%x path=%s", (u64)scmd, (u64)rc, (u64)(uintptr_t)said);
+    }
+    return rc;
 }
 
 /// A request the SDK sends, looked at for the saves. 1: answered here (*out is
@@ -945,6 +996,7 @@ __attribute__((noinline)) static int savesTry(u8* m, u64 size, u32 h, int user_b
     if (SAVE_HANDLE(h)) {  // the save's file system, as a session of its own
         const u32 at = h & 0xFFFF;
         if (type == 2 || at >= SAVE_SLOTS || save_slots[at].kind != SaveFs) {
+            saveTraceSay("sess dead at=%u type=%u", (u64)at, (u64)type, 0);
             *out = 0xF601;
             return 1;
         }
@@ -967,6 +1019,8 @@ __attribute__((noinline)) static int savesTry(u8* m, u64 size, u32 h, int user_b
             if (temp_state != 1) return 0;
             const int user = tempUser();
             const int slot = user < 0 ? -1 : saveSlot(SaveFs, (u8)user, 0);
+            saveTraceSay("openfs temp cmd=%u user=%u slot=%u", (u64)cmd, (u64)(user < 0 ? 0xffffffffu : (u32)user),
+                         (u64)(slot < 0 ? 0xffffffffu : (u32)slot));
             if (slot < 0) saveAnswerPlain(m, SAVE_NONE, 0);
             else saveAnswerPlain(m, 0, 0x50000000u | (u32)slot);
             *out = 0;
@@ -975,6 +1029,10 @@ __attribute__((noinline)) static int savesTry(u8* m, u64 size, u32 h, int user_b
         if (!save_state) return 0;
         const int user = save_state == 1 ? saveUser(lo, hi, cache) : -1;
         const int slot = user < 0 ? -1 : saveSlot(SaveFs, (u8)user, 0);
+        saveTraceSay4("openfs plain cmd=%u space=%u type=%u cache=%u", (u64)cmd, (u64)d[16], (u64)d[16 + 0x28],
+                      (u64)(u32)cache);
+        saveTraceSay("openfs  user=%u slot=%u state=%u", (u64)(user < 0 ? 0xffffffffu : (u32)user),
+                     (u64)(slot < 0 ? 0xffffffffu : (u32)slot), (u64)save_state);
         if (slot < 0) saveAnswerPlain(m, SAVE_NONE, 0);
         else saveAnswerPlain(m, 0, 0x50000000u | (u32)slot);
         *out = 0;
@@ -1008,6 +1066,8 @@ __attribute__((noinline)) static int savesTry(u8* m, u64 size, u32 h, int user_b
         if (temp_state != 1) return 0;
         const int user = tempUser();
         const int slot = user < 0 ? -1 : saveSlot(SaveFs, (u8)user, 0);
+        saveTraceSay("openfs dtemp cmd=%u user=%u slot=%u", (u64)cmd, (u64)(user < 0 ? 0xffffffffu : (u32)user),
+                     (u64)(slot < 0 ? 0xffffffffu : (u32)slot));
         if (slot < 0) saveAnswerDomain(m, SAVE_NONE, 0, 0, 0);
         else saveAnswerDomain(m, 0, 0, 0, 0x4E580000u | (u32)slot);
         *out = 0;
@@ -1016,6 +1076,10 @@ __attribute__((noinline)) static int savesTry(u8* m, u64 size, u32 h, int user_b
     if (!save_state) return 0;
     const int user = save_state == 1 ? saveUser(lo, hi, cache) : -1;
     const int slot = user < 0 ? -1 : saveSlot(SaveFs, (u8)user, 0);
+    saveTraceSay4("openfs dom cmd=%u space=%u type=%u cache=%u", (u64)cmd, (u64)d[32], (u64)d[32 + 0x28],
+                  (u64)(u32)cache);
+    saveTraceSay("openfs  user=%u slot=%u state=%u", (u64)(user < 0 ? 0xffffffffu : (u32)user),
+                 (u64)(slot < 0 ? 0xffffffffu : (u32)slot), (u64)save_state);
     if (slot < 0) saveAnswerDomain(m, SAVE_NONE, 0, 0, 0);
     else saveAnswerDomain(m, 0, 0, 0, 0x4E580000u | (u32)slot);
     *out = 0;
@@ -1500,6 +1564,128 @@ __attribute__((noinline)) static int aocTry(u8* m, u64 size, u32 h, int user_buf
 
 // ---- the game's own RomFS from its NSP on the SD card: romfs.inc -------------
 #include "romfs.inc"
+
+// ---- a trace of the game's save requests, on the card -----------------------
+// (one line for each save answer the module gives: the file system opened, a
+//  path asked of it, an object's command and its answer. Written to
+//  /switch/seedswap/standin-trace.log when a save folder is served; at most
+//  3000 lines and 96 KB per start. The game's last line before it closes is
+//  then in that file.)
+#define SAVE_TRACE_FILE "/switch/seedswap/standin-trace.log"
+#define SAVE_TRACE_MAX (96u << 10)
+#define SAVE_TRACE_LINES 3000u
+static Handle save_trace_file = INVALID_HANDLE;
+static u64 save_trace_at;
+static u64 save_trace_start;
+static u32 save_trace_lines;
+static u8 save_trace_lock;
+
+static void saveTraceTake(void) {
+    for (u32 tries = 0; __atomic_test_and_set(&save_trace_lock, __ATOMIC_ACQUIRE); tries++)
+        svcSleepThread(tries < 4 ? 0 : 100000);
+}
+static void saveTraceGive(void) { __atomic_clear(&save_trace_lock, __ATOMIC_RELEASE); }
+
+static void saveTraceFmt(const char* fmt, const u64* args, u32 nargs) {
+    if (save_trace_file == INVALID_HANDLE) return;
+    char line[384];
+    u32 n = 0;
+    const u64 ms = (armGetSystemTick() - save_trace_start) / 19200ull;
+    line[n++] = '[';
+    {
+        char d[20];
+        u32 dn = 0;
+        u64 v = ms;
+        do d[dn++] = "0123456789"[v % 10], v /= 10;
+        while (v);
+        while (dn) line[n++] = d[--dn];
+    }
+    line[n++] = ']';
+    line[n++] = ' ';
+    u32 k = 0;
+    for (const char* f = fmt; *f && n < sizeof line - 80; f++) {
+        if (f[0] != '%' || !f[1]) {
+            line[n++] = *f;
+            continue;
+        }
+        const char c = f[1];
+        if (c == '%') {
+            line[n++] = '%';
+            f++;
+            continue;
+        }
+        const u64 v = k < nargs ? args[k++] : 0;
+        if (c == 's') {
+            const char* s = (const char*)(uintptr_t)v;
+            if (s)
+                for (; *s && n < sizeof line - 24; s++) line[n++] = *s;
+        } else {
+            char d[24];
+            u32 dn = 0;
+            u64 x = v;
+            if (c == 'u') {
+                do d[dn++] = "0123456789"[x % 10], x /= 10;
+                while (x);
+            } else {
+                do d[dn++] = "0123456789abcdef"[x & 15], x >>= 4;
+                while (x);
+            }
+            while (dn) line[n++] = d[--dn];
+        }
+        f++;
+    }
+    line[n++] = '\n';
+    saveTraceTake();
+    if (save_trace_lines < SAVE_TRACE_LINES && save_trace_at + n <= SAVE_TRACE_MAX) {
+        if (R_SUCCEEDED(romFileWrite(save_trace_file, save_trace_at, line, n))) {
+            save_trace_at += n;
+            save_trace_lines++;
+        } else {
+            save_trace_lines = SAVE_TRACE_LINES;
+        }
+    }
+    saveTraceGive();
+}
+static void saveTraceSay(const char* fmt, u64 a, u64 b, u64 c) {
+    const u64 x[3] = {a, b, c};
+    saveTraceFmt(fmt, x, 3);
+}
+static void saveTraceSay4(const char* fmt, u64 a, u64 b, u64 c, u64 d) {
+    const u64 x[4] = {a, b, c, d};
+    saveTraceFmt(fmt, x, 4);
+}
+static void saveTraceSay6(const char* fmt, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    const u64 x[6] = {a, b, c, d, e, f};
+    saveTraceFmt(fmt, x, 6);
+}
+static void saveTraceOpen(void) {
+    save_trace_file = INVALID_HANDLE;
+    save_trace_at = 0;
+    save_trace_lines = 0;
+    save_trace_start = armGetSystemTick();
+    if (!standinSaves.dir[0] || save_state != 1) return;
+    Service sd = {0}, file = {0};
+    // (a Service made over save_sd shares its handle: it must never be closed, or the save file system is gone)
+    serviceCreate(&sd, save_sd);
+    sd.own_handle = 0;
+    char path[0x301];
+    u32 n = 0;
+    for (const char* s = SAVE_TRACE_FILE; s[n]; n++) path[n] = s[n];
+    for (u32 z = n; z < sizeof path; z++) path[z] = 0;
+    serviceDispatch(&sd, 1, .buffer_attrs = {SfBufferAttr_HipcPointer | SfBufferAttr_In}, .buffers = {{path, sizeof path}});
+    const struct {
+        u32 option;
+        u64 size;
+    } make = {0, 0};
+    serviceDispatchIn(&sd, 0, make, .buffer_attrs = {SfBufferAttr_HipcPointer | SfBufferAttr_In},
+                      .buffers = {{path, sizeof path}});
+    const u32 mode = FsOpenMode_Write | FsOpenMode_Append;
+    if (R_FAILED(serviceDispatchIn(&sd, 8, mode, .buffer_attrs = {SfBufferAttr_HipcPointer | SfBufferAttr_In},
+                                   .buffers = {{path, sizeof path}}, .out_num_objects = 1, .out_objects = &file)))
+        return;
+    save_trace_file = file.session;
+    saveTraceSay("trace start dir=%s title=%x", (u64)(uintptr_t)standinSaves.dir, standinSaves.title, 0);
+}
 
 #if defined(STANDIN_DIAG) && (STANDIN_DIAG == 7 || STANDIN_DIAG == 8 || STANDIN_DIAG == 9)
 // (builds 7 to 9: build 6 without hooks.s. Its entries and trampolines are these, never run)
@@ -2067,6 +2253,7 @@ __attribute__((visibility("hidden"))) void standinInit(void) {
     // save into the title's own. Ended here instead, before its main; the tool's option is to be turned off for this game)
     if (standinSaves.dir[0] && !patched) svcExitProcess();
     savesOpen();
+    saveTraceOpen();
     if (patched) aocOpen();
     // (a prepared game: its RomFS is nowhere but in its NSP, and without the module the game would be given the title's. Ended
     // here instead, before its main, when it can't be served; why is in the log on the card, when the card could be opened)

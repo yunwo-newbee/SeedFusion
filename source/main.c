@@ -1902,6 +1902,7 @@ int main(void) {
     app_log("SeedFusion %s started, keys=%s", APP_VERSION, "(detecting)");
     find_keys();
     app_log("SeedFusion: keys at %s", KEYS[0] ? KEYS : "<missing>");
+    lib_log_error_reports();
 
     memset(&L, 0, sizeof(L));
     lib_load(&L);

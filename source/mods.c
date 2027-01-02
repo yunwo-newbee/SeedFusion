@@ -1279,6 +1279,27 @@ static bool patch_writes(const IpsPatch *p, uint32_t lo, uint32_t hi) {
     return false;
 }
 
+/* The version-number fix is the one hook that must survive a code mod: without it the game asks the
+ * host for its version and closes when it later reads its save. Its stub starts with a process-id check
+ * (stp x0,x1,[sp,#-0x10]! / stp x2,x3... / svc #0x21) and keeps the version string 16-byte literal after
+ * the stub. This check recognises that stub and keeps the fix by writing a short inline replacement into
+ * nn::oe::GetDisplayVersion itself, so it needs no tail padding at all. */
+static bool is_version_fix_stub(const NsoImage *nso, uint32_t t) {
+    if ((uint64_t)t + 112 > nso->image_size) return false;
+    return rd32(nso->image + t) == 0xA9BF07E0u && rd32(nso->image + t + 4) == 0xA9BF0FE2u &&
+           rd32(nso->image + t + 24) == 0xD4000521u;
+}
+
+static bool keep_version_fix_inline(NsoImage *nso, uint32_t at, uint32_t t) {
+    if ((uint64_t)at + 36 > nso->image_size || (at & 3)) return false;
+    uint8_t ver[16];
+    memcpy(ver, nso->image + t + 92, 16);
+    static const uint32_t code[5] = {0x10000009u | (5u << 5), 0xA9402929u, 0xA9002809u, 0x52800000u, 0xD65F0FFFu};
+    for (int i = 0; i < 5; i++) wr32(nso->image + at + 4u * (uint32_t)i, code[i]);
+    memcpy(nso->image + at + 20, ver, 16);
+    return true;
+}
+
 static void restore_overwritten_fix_stubs(NsoImage *nso, const LoadedPatch *lp, int nlp, const char *module) {
     uint32_t sz = nso->size[0];
     if (sz < 0x2000 || sz > nso->image_size) return;
@@ -1311,6 +1332,10 @@ static void restore_overwritten_fix_stubs(NsoImage *nso, const LoadedPatch *lp, 
                 hit = patch_writes(&lp[i].patch, t, end);
         if (!hit) continue;
         uint32_t orig = rd32(nso->image + t + 4u * (uint32_t)(back - 1));
+        if (!strcmp(module, "sdk") && is_version_fix_stub(nso, t) && keep_version_fix_inline(nso, at, t)) {
+            app_log("mods: %s: fixed hook at %#x overlapped by the mod; version number fix kept inline", module, at);
+            continue;
+        }
         wr32(nso->image + at, orig);
         app_log("mods: %s: fixed hook at %#x overlapped by the mod; original instruction restored", module, at);
     }
@@ -1366,6 +1391,509 @@ static bool replace_file(const char *path, const uint8_t *data, size_t size, cha
     return true;
 }
 
+
+/* ---- Cross-module code fixup for kaiHEN's module layout ----------------------------------------
+ * Code mods place small code caves in a module's tail and write direct B/BL/ADRP/ADR/LDR-literal
+ * instructions across modules assuming the console's official module order (rtld, main, subsdk0..9,
+ * sdk), packed back to back. kaiHEN adds its own modules (the SD save stand-in, the attach module and
+ * plugin modules) in the free subsdk slots before sdk, so sdk lands at a different base. Normal game
+ * modules never need this: they reach other modules through imports. Only the mod's own patched bytes
+ * are examined, and only instructions that crossed modules are re-encoded for the real layout. */
+typedef struct {
+    char name[32];
+    uint64_t off, act, size, text;
+} ModLayout;
+
+static int layout_rank(const char *name) {
+    if (!strcmp(name, "rtld")) return 0;
+    if (!strcmp(name, "main")) return 1;
+    if (!strncmp(name, "subsdk", 6) && name[6] >= '0' && name[6] <= '9' && !name[7]) return 2 + (name[6] - '0');
+    if (!strcmp(name, "sdk")) return 100;
+    return -1;
+}
+
+static uint64_t raw_nso_size(const uint8_t *raw, size_t n) {
+    if (n < 0x100 || memcmp(raw, "NSO0", 4)) return 0;
+    uint64_t end = 0;
+    for (int i = 0; i < 3; i++) {
+        uint64_t e = (uint64_t)rd32(raw + 0x14 + 0x10 * i) + rd32(raw + 0x18 + 0x10 * i);
+        if (e > end) end = e;
+    }
+    end += rd32(raw + 0x3c);
+    return (end + 0xfff) & ~UINT64_C(0xfff);
+}
+
+/* Only the NSO header is needed, and a module is never as small as 0x100 bytes:
+ * read_blob() refuses files above its cap, so read the header in place.
+ * Returns the image size kaiHEN's loader reserves for the module, 0 when it is not a module.
+ * Loader places each module right after the previous one at 4K page granularity (the raw NSO image
+ * size rounded up to a page), not at 64K; rounding each one to 64K overestimates the sdk shift. */
+static uint64_t gap_file_size(const char *path) {
+    VfsFile *f = vfs_open(VFS_SD, path, false);
+    if (!f) return 0;
+    int64_t total = vfs_size(f);
+    uint8_t hdr[0x100];
+    size_t got = 0;
+    bool ok = total > (int64_t)sizeof(hdr) && vfs_read(f, 0, hdr, sizeof(hdr), &got) == 0 && got == sizeof(hdr);
+    vfs_close(f);
+    if (!ok) return 0;
+    uint64_t sz = raw_nso_size(hdr, sizeof(hdr));
+    return sz ? align_up(sz, 0x1000) : 0;
+}
+
+/* Adds one module kaiHEN loads into the free subsdk slots before sdk and logs its slot. */
+static void gap_add(const char *path, const char *why, uint64_t *gap) {
+    uint64_t a = gap_file_size(path);
+    if (!a) return;
+    app_log("mods: sdk shift +%#llx: %s (%s)", (unsigned long long)a, path, why);
+    *gap += a;
+}
+
+/* Loose exefs/ modules (the SD save stand-in, TalNX2's helper, ...): kaiHEN's view numbers every
+ * subsdk file it does not already have from the package into the lowest free slots before sdk.
+ * Files that replace a module of the package, .stub markers and non-module files add no module. */
+static void gap_add_loose(const char *folder, const Pfs0Entry *native, int nnative, uint64_t *gap) {
+    char dir[PATH_LEN];
+    snprintf(dir, sizeof(dir), "%s/exefs", folder);
+    VfsEntry *e = NULL;
+    int n = 0;
+    if (vfs_list(VFS_SD, dir, &e, &n) != 0) {
+        app_log("mods: sdk shift: no loose exefs folder at %s", dir);
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        const char *nm = e[i].name;
+        if (e[i].is_dir) continue;
+        size_t l = strlen(nm);
+        if (l > 5 && !strcasecmp(nm + l - 5, ".stub")) continue;
+        if (l != 7 || strncmp(nm, "subsdk", 6) || nm[6] < '0' || nm[6] > '9') continue;
+        bool replaces = false;
+        for (int k = 0; k < nnative; k++)
+            if (!strcmp(native[k].name, nm)) { replaces = true; break; }
+        if (replaces) {
+            app_log("mods: sdk shift: loose %s/%s replaces a module of the package (no extra slot)", dir, nm);
+            continue;
+        }
+        char p[PATH_LEN];
+        snprintf(p, sizeof(p), "%s/%s", dir, nm);
+        gap_add(p, "loose exefs module", gap);
+    }
+    free(e);
+}
+
+static void folder_hex_id(const char *folder, char *out, size_t n) {
+    const char *base = strrchr(folder, '/');
+    base = base ? base + 1 : folder;
+    size_t i = 0;
+    for (; base[i] && i + 1 < n && i < 16; i++) {
+        char c = base[i];
+        if (c >= 'A' && c <= 'F') c = (char)(c - 'A' + 'a');
+        out[i] = c;
+    }
+    out[i] = 0;
+}
+
+/* 0 = no line for this game, 1 = only core.nso (no plugins), 2 = no modules at all. */
+static int kaihen_folder_exception(const char *dir, const char *folder_id, size_t idn) {
+    char p[PATH_LEN];
+    snprintf(p, sizeof(p), "%s/exceptions.txt", dir);
+    char *t = read_text(VFS_SD, p, 64u << 10);
+    if (!t) return 0;
+    int res = 0;
+    for (char *line = t; line && *line;) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = 0;
+        char *s = line;
+        if ((unsigned char)s[0] == 0xef && (unsigned char)s[1] == 0xbb && (unsigned char)s[2] == 0xbf) s += 3;
+        while (*s == ' ' || *s == '\t' || *s == '\r') s++;
+        bool x = (*s == 'X' || *s == 'x');
+        if (x) s++;
+        bool hex = true;
+        char id[17];
+        for (int i = 0; i < 16; i++) {
+            char c = s[i];
+            if (c >= '0' && c <= '9') id[i] = c;
+            else if (c >= 'a' && c <= 'f') id[i] = c;
+            else if (c >= 'A' && c <= 'F') id[i] = (char)(c - 'A' + 'a');
+            else { hex = false; break; }
+        }
+        if (hex) {
+            id[16] = 0;
+            if (idn && !strncmp(id, folder_id, idn)) res = x ? 2 : (res ? res : 1);
+        }
+        line = nl ? nl + 1 : NULL;
+    }
+    free(t);
+    return res;
+}
+
+static void gap_add_dir_nso(const char *dir, uint64_t *gap) {
+    VfsEntry *e = NULL;
+    int n = 0;
+    if (vfs_list(VFS_SD, dir, &e, &n) != 0) return;
+    for (int i = 0; i < n; i++) {
+        if (e[i].is_dir || junk(e[i].name)) continue;
+        size_t l = strlen(e[i].name);
+        if (l < 4 || strcasecmp(e[i].name + l - 4, ".nso")) continue;
+        char p[PATH_LEN];
+        snprintf(p, sizeof(p), "%s/%s", dir, e[i].name);
+        gap_add(p, "plugin game module", gap);
+    }
+    free(e);
+}
+
+/* The modules kaiHEN (or another LayerFS provider) puts into the free subsdk slots before sdk.
+ * It adds, in this order: loose exefs/ modules (the SD save stand-in, TalNX2's helper, ...), the
+ * attach module (on unless kaihen.ini says attach = 0), then every registered plugin folder's
+ * core.nso and plugins/ (own and the host folder's) in name order. */
+static uint64_t kaihen_module_gap(const char *folder, const Pfs0Entry *native, int nnative) {
+    uint64_t gap = 0;
+    char fid[20];
+    folder_hex_id(folder, fid, sizeof(fid));
+    size_t fidn = strlen(fid);
+    if (fidn > 13) fidn = 13; /* the folder id has its last three digits cleared */
+    gap_add_loose(folder, native, nnative, &gap);
+    /* kaiHEN's attach module: on unless kaihen.ini says attach = 0. */
+    bool attach = true;
+    char *ini = read_text(VFS_SD, "/kaihen/config/kaihen.ini", 4096);
+    if (ini) {
+        char *sec = strstr(ini, "[modules]");
+        if (sec) {
+            char *line = strchr(sec, '\n');
+            while (line) {
+                line++;
+                while (*line == ' ' || *line == '\t' || *line == '\r') line++;
+                if (*line == '[') break;
+                if (!strncasecmp(line, "attach", 6)) {
+                    char *eq = strchr(line, '=');
+                    if (eq) {
+                        eq++;
+                        while (*eq == ' ' || *eq == '\t') eq++;
+                        attach = (*eq != '0');
+                    }
+                    break;
+                }
+                line = strchr(line, '\n');
+            }
+        }
+        free(ini);
+    }
+    if (attach) gap_add("/kaihen/bin/attach/subsdk", "kaiHEN attach module", &gap);
+    else app_log("mods: sdk shift: attach module off in kaihen.ini");
+    /* Plugin game modules, as kaiHEN's hen log last reported for each folder. */
+    char *log = read_text(VFS_SD, "/kaihen/hen-log.txt", 2u << 20);
+    if (log) {
+        char dirs[16][160];
+        bool on[16];
+        int nd = 0;
+        char *line = log;
+        while (line && *line) {
+            char *nl = strchr(line, '\n');
+            if (nl) *nl = 0;
+            char *k = strstr(line, "hen game modules: ");
+            if (k) {
+                k += strlen("hen game modules: ");
+                char *sp = strchr(k, ' ');
+                if (sp) {
+                    *sp = 0;
+                    bool added = !strncmp(sp + 1, "added", 5);
+                    bool removed = !strncmp(sp + 1, "removed", 7);
+                    if (added || removed) {
+                        int at = -1;
+                        for (int i = 0; i < nd; i++)
+                            if (!strcmp(dirs[i], k)) { at = i; break; }
+                        if (at < 0 && added && nd < 16) {
+                            at = nd++;
+                            snprintf(dirs[at], sizeof(dirs[at]), "%s", k);
+                        }
+                        if (at >= 0) on[at] = added;
+                    }
+                }
+            }
+            line = nl ? nl + 1 : NULL;
+        }
+        for (int i = 0; i < nd; i++) {
+            if (!on[i]) continue;
+            int exc = kaihen_folder_exception(dirs[i], fid, fidn);
+            if (exc >= 2) {
+                app_log("mods: sdk shift: %s skipped by exceptions.txt (NoModules for this game)", dirs[i]);
+                continue;
+            }
+            if (exc == 1) app_log("mods: sdk shift: %s: exceptions.txt skips its plugins for this game", dirs[i]);
+            char core[PATH_LEN], plug[PATH_LEN];
+            snprintf(core, sizeof(core), "%s/core.nso", dirs[i]);
+            gap_add(core, "plugin core.nso", &gap);
+            if (exc == 1) continue;
+            snprintf(plug, sizeof(plug), "%s/plugins", dirs[i]);
+            gap_add_dir_nso(plug, &gap);
+            VfsEntry *e = NULL;
+            int n = 0;
+            if (vfs_list(VFS_SD, plug, &e, &n) == 0) {
+                for (int j = 0; j < n; j++) {
+                    if (!e[j].is_dir || strlen(e[j].name) != fidn || strcasecmp(e[j].name, fid)) continue;
+                    char sub[PATH_LEN];
+                    snprintf(sub, sizeof(sub), "%s/%s", plug, e[j].name);
+                    gap_add_dir_nso(sub, &gap);
+                }
+                free(e);
+            }
+        }
+        free(log);
+    }
+    return gap;
+}
+
+static const char *insn_kind_name(uint32_t w, int kind) {
+    if (kind == 0) return (w & 0xFC000000u) == 0x94000000u ? "BL" : "B";
+    if (kind == 1) return "ADRP";
+    if (kind == 2) return "ADR";
+    return "LDR";
+}
+
+/* Decodes one PC-relative instruction at image offset s of a module loaded at base (console layout).
+ * Returns 0 B/BL, 1 ADRP, 2 ADR, 3 LDR literal, or -1 for any other instruction; *tgt is the
+ * absolute console-layout address it points at. The immediate fields keep every bit: B/BL imm26
+ * (bits 25..0), ADRP/ADR immhi bits 23..5 + immlo bits 30..29, LDR imm19 bits 23..5. */
+static int insn_decode(uint32_t w, uint64_t base, uint64_t s, uint64_t *tgt) {
+    if ((w & 0x7C000000u) == 0x14000000u) {
+        int64_t imm = (int64_t)(w & 0x03FFFFFFu);
+        if (imm & 0x02000000) imm -= INT64_C(1) << 26;
+        *tgt = (uint64_t)((int64_t)(base + s) + imm * 4);
+        return 0;
+    }
+    if ((w & 0x9F000000u) == 0x90000000u || (w & 0x9F000000u) == 0x10000000u) {
+        int64_t v = (int64_t)((((w >> 5) & 0x7FFFFu) << 2) | ((w >> 29) & 3u));
+        if (v & 0x100000) v -= INT64_C(1) << 21;
+        if ((w & 0x9F000000u) == 0x90000000u) {
+            *tgt = (uint64_t)((int64_t)((base + s) & ~UINT64_C(0xFFF)) + (v << 12));
+            return 1;
+        }
+        *tgt = (uint64_t)((int64_t)(base + s) + v);
+        return 2;
+    }
+    if ((w & 0x3B000000u) == 0x18000000u) {
+        int64_t imm = (int64_t)((w >> 5) & 0x7FFFFu);
+        if (imm & 0x40000) imm -= INT64_C(1) << 19;
+        *tgt = (uint64_t)((int64_t)(base + s) + imm * 4);
+        return 3;
+    }
+    return -1;
+}
+
+/* Re-encodes instruction w so that from its real (kaiHEN layout) address site_a it reaches tgt_a.
+ * Returns false when the distance does not fit the instruction. */
+static bool insn_reencode(uint32_t w, int kind, uint64_t site_a, uint64_t tgt_a, uint32_t *out) {
+    if (kind == 0) {
+        int64_t diff = (int64_t)tgt_a - (int64_t)site_a;
+        if ((diff & 3) || diff / 4 < -(INT64_C(1) << 25) || diff / 4 >= (INT64_C(1) << 25)) return false;
+        *out = (w & 0xFC000000u) | ((uint32_t)(diff / 4) & 0x03FFFFFFu);
+        return true;
+    }
+    if (kind == 1) {
+        int64_t pages = ((int64_t)(tgt_a & ~UINT64_C(0xFFF)) - (int64_t)(site_a & ~UINT64_C(0xFFF))) >> 12;
+        if (pages < -(INT64_C(1) << 20) || pages >= (INT64_C(1) << 20)) return false;
+        uint32_t pv = (uint32_t)pages & 0x1FFFFFu;
+        *out = 0x90000000u | (w & 0x1Fu) | ((pv & 3u) << 29) | (((pv >> 2) & 0x7FFFFu) << 5);
+        return true;
+    }
+    if (kind == 2) {
+        int64_t off = (int64_t)tgt_a - (int64_t)site_a;
+        if (off < -(INT64_C(1) << 20) || off >= (INT64_C(1) << 20)) return false;
+        uint32_t v = (uint32_t)off & 0x1FFFFFu;
+        *out = 0x10000000u | (w & 0x1Fu) | ((v & 3u) << 29) | (((v >> 2) & 0x7FFFFu) << 5);
+        return true;
+    }
+    int64_t diff = (int64_t)tgt_a - (int64_t)site_a;
+    int64_t imm = diff / 4;
+    if ((diff & 3) || imm < -(INT64_C(1) << 18) || imm >= (INT64_C(1) << 18)) return false;
+    *out = (w & 0xFF00001Fu) | (((uint32_t)imm & 0x7FFFFu) << 5);
+    return true;
+}
+
+/* Decodes the re-encoded word the same way the CPU will, at the real address site_a, and checks
+ * that it lands on tgt_a (page granularity for ADRP). */
+static bool insn_lands(uint32_t w, int kind, uint64_t site_a, uint64_t tgt_a) {
+    uint64_t got;
+    if (kind == 0) {
+        int64_t imm = (int64_t)(w & 0x03FFFFFFu);
+        if (imm & 0x02000000) imm -= INT64_C(1) << 26;
+        got = (uint64_t)((int64_t)site_a + imm * 4);
+    } else if (kind == 1) {
+        int64_t v = (int64_t)((((w >> 5) & 0x7FFFFu) << 2) | ((w >> 29) & 3u));
+        if (v & 0x100000) v -= INT64_C(1) << 21;
+        got = (uint64_t)((int64_t)(site_a & ~UINT64_C(0xFFF)) + (v << 12));
+        tgt_a &= ~UINT64_C(0xFFF);
+    } else if (kind == 2) {
+        int64_t v = (int64_t)((((w >> 5) & 0x7FFFFu) << 2) | ((w >> 29) & 3u));
+        if (v & 0x100000) v -= INT64_C(1) << 21;
+        got = (uint64_t)((int64_t)site_a + v);
+    } else {
+        int64_t imm = (int64_t)((w >> 5) & 0x7FFFFu);
+        if (imm & 0x40000) imm -= INT64_C(1) << 19;
+        got = (uint64_t)((int64_t)site_a + imm * 4);
+    }
+    return got == tgt_a;
+}
+
+static void fix_cross_module_branches(const char *folder, PfsFile *files, int nf,
+                                       const Pfs0Entry *native, int nnative, const LoadedPatch *lp, int nlp,
+                                       const char *changed) {
+    ModLayout lay[PFS_MAX];
+    int nl = 0;
+    for (int i = 0; i < nnative; i++) {
+        const char *name = native[i].name;
+        if (layout_rank(name) < 0) continue;
+        PfsFile *pf = NULL;
+        for (int k = 0; k < nf; k++)
+            if (!strcmp(files[k].name, name)) { pf = &files[k]; break; }
+        if (!pf) continue;
+        uint64_t sz = raw_nso_size(pf->data, pf->size);
+        if (!sz) continue;
+        /* a value copy on purpose: sorting must not read through a pointer into the slots it shifts */
+        ModLayout m;
+        memset(&m, 0, sizeof(m));
+        snprintf(m.name, sizeof(m.name), "%s", name);
+        m.size = sz;
+        m.text = rd32(pf->data + 0x18);
+        int j = nl;
+        while (j > 0 && layout_rank(lay[j - 1].name) > layout_rank(m.name)) {
+            lay[j] = lay[j - 1];
+            j--;
+        }
+        lay[j] = m;
+        nl++;
+    }
+    int sk = -1;
+    uint64_t cur = 0;
+    for (int i = 0; i < nl; i++) {
+        if (!strcmp(lay[i].name, "sdk")) sk = i;
+        lay[i].off = cur;
+        /* Loader packs modules at 4K page granularity, not 64K. */
+        cur = align_up(cur + lay[i].size, 0x1000);
+    }
+    app_log("mods: code layout, console order (%d modules):", nl);
+    for (int i = 0; i < nl; i++)
+        app_log("mods:   %-8s at %#llx..%#llx, text %#llx", lay[i].name, (unsigned long long)lay[i].off,
+                (unsigned long long)(lay[i].off + lay[i].size), (unsigned long long)lay[i].text);
+    if (sk < 0) {
+        app_log("mods: no sdk module among them; the cross-module code fix is skipped");
+        return;
+    }
+    uint64_t gap = kaihen_module_gap(folder, native, nnative);
+    app_log("mods: extra modules before sdk in kaiHEN take +%#llx in all: %s", (unsigned long long)gap,
+            gap ? "patched code crossing to or from sdk is adjusted" : "nothing to adjust");
+    if (!gap) return;
+    for (int i = 0; i < nl; i++)
+        lay[i].act = lay[i].off + ((i >= sk) ? gap : 0);
+    app_log("mods: layout kaiHEN will load:");
+    for (int i = 0; i < nl; i++)
+        app_log("mods:   %-8s at %#llx (console %#llx)", lay[i].name, (unsigned long long)lay[i].act,
+                (unsigned long long)lay[i].off);
+    int total = 0, total_left = 0;
+    for (int k = 0; k < nf; k++) {
+        PfsFile *pf = &files[k];
+        if (layout_rank(pf->name) < 0) continue;
+        if (!module_list_has(changed, pf->name) || !pf->own) {
+            app_log("mods: %s: not rebuilt by a patch, skipped by the layout fix", pf->name);
+            continue;
+        }
+        int si = -1;
+        for (int i = 0; i < nl; i++)
+            if (!strcmp(lay[i].name, pf->name)) { si = i; break; }
+        if (si < 0) continue;
+        bool touched = false;
+        for (int i = 0; i < nlp; i++)
+            if (!memcmp(pf->data + 0x40, lp[i].id, 32) || !strcmp(lp[i].module, pf->name)) { touched = true; break; }
+        if (!touched) {
+            app_log("mods: %s: no patch of this mod targets it", pf->name);
+            continue;
+        }
+        NsoImage nso;
+        char why[120];
+        if (nso_load(pf->data, pf->size, &nso, why, sizeof(why)) != 0) {
+            app_log("mods: %s: the patched module cannot be loaded for the layout fix: %s", pf->name, why);
+            continue;
+        }
+        int got = 0, cross = 0, bad = 0, failed = 0;
+        for (int i = 0; i < nlp; i++) {
+            if (memcmp(nso.build_id, lp[i].id, 32) && strcmp(lp[i].module, pf->name)) continue;
+            const IpsPatch *pa = &lp[i].patch;
+            app_log("mods: %s: patch %.72s: %d record(s); text/rodata/data size 0x%x/0x%x/0x%x", pf->name, lp[i].name,
+                    pa->count, nso.size[0], nso.size[1], nso.size[2]);
+            for (int ri = 0; ri < pa->count; ri++) {
+                const IpsRecord *r = &pa->rec[ri];
+                uint64_t a = r->offset < 0x100 ? 0 : (uint64_t)r->offset - 0x100;
+                uint64_t b = a + r->size;
+                if (b > nso.size[0]) b = nso.size[0];
+                if (a >= b) continue;
+                for (uint64_t s = (a + 3) & ~UINT64_C(3); s + 4 <= b; s += 4) {
+                    uint32_t w = rd32(nso.image + s);
+                    uint64_t tgt = 0;
+                    int kind = insn_decode(w, lay[si].off, s, &tgt);
+                    if (kind < 0) continue;
+                    int di = -1;
+                    for (int j = 0; j < nl; j++)
+                        if (tgt >= lay[j].off && tgt < lay[j].off + lay[j].size) { di = j; break; }
+                    if (di < 0 || di == si) continue;
+                    if ((si == sk) == (di == sk)) continue; /* both sides stay put, or both move together */
+                    cross++;
+                    uint64_t doff = tgt - lay[di].off;
+                    const char *kn = insn_kind_name(w, kind);
+                    if (kind == 0 && doff >= lay[di].text) {
+                        bad++;
+                        app_log("mods: %s+%#llx %s -> %s+%#llx: target is not code, left alone", pf->name,
+                                (unsigned long long)s, kn, lay[di].name, (unsigned long long)doff);
+                        continue;
+                    }
+                    uint64_t site_a = lay[si].act + s, tgt_a = lay[di].act + doff;
+                    uint32_t nw = w;
+                    if (!insn_reencode(w, kind, site_a, tgt_a, &nw)) {
+                        failed++;
+                        app_log("mods: %s+%#llx %s -> %s+%#llx: distance does not fit for the kaiHEN layout, left alone",
+                                pf->name, (unsigned long long)s, kn, lay[di].name, (unsigned long long)doff);
+                        continue;
+                    }
+                    if (nw == w) continue;
+                    if (!insn_lands(nw, kind, site_a, tgt_a)) {
+                        failed++;
+                        app_log("mods: %s+%#llx %s -> %s+%#llx: re-encoded word %08x does not land, left alone",
+                                pf->name, (unsigned long long)s, kn, lay[di].name, (unsigned long long)doff, nw);
+                        continue;
+                    }
+                    wr32(nso.image + s, nw);
+                    got++;
+                    app_log("mods: %s+%#llx %s %08x -> %08x now reaches %s+%#llx (at %#llx)", pf->name,
+                            (unsigned long long)s, kn, w, nw, lay[di].name, (unsigned long long)doff,
+                            (unsigned long long)tgt_a);
+                }
+            }
+        }
+        app_log("mods: %s: %d site(s) cross the sdk shift: %d adjusted, %d not code target, %d out of range or failed check",
+                pf->name, cross, got, bad, failed);
+        if (got) {
+            uint8_t *nb = NULL;
+            size_t nn = 0;
+            if (nso_build(&nso, 7u, &nb, &nn) == 0) {
+                for (int sg = 0; sg < 3; sg++) wr32(nb + 0x18 + 0x10 * sg, (uint32_t)nso.size[sg]);
+                wr32(nb + 0x3c, nso.bss_size);
+                free(pf->own);
+                pf->own = nb;
+                pf->data = nb;
+                pf->size = nn;
+                total += got;
+                app_log("mods: %s: rebuilt with %d cross-module instruction(s) adjusted for the extra modules before sdk (+%#llx)",
+                        pf->name, got, (unsigned long long)gap);
+            } else {
+                app_log("mods: %s: the module with %d adjusted instruction(s) could not be rebuilt", pf->name, got);
+            }
+        }
+        total_left += bad + failed;
+        nso_free(&nso);
+    }
+    if (total || total_left)
+        app_log("mods: %d cross-module instruction(s) adjusted in all for kaiHEN's module layout (sdk +%#llx), %d left unadjusted",
+                total, (unsigned long long)gap, total_left);
+}
 
 static bool code_apply(const char *exefs_path, const char *game_dir, FileList *modules, FileList *stubs,
                        FileList *patches, ModResult *res, char *changed, size_t cn, char *added, size_t an, char *err,
@@ -1544,6 +2072,13 @@ static bool code_apply(const char *exefs_path, const char *game_dir, FileList *m
         char p[340];
         snprintf(p, sizeof(p), "%s/%s", kept_dir, ent[i].name);
         if (!replace_file(p, img + ent[i].offset, (size_t)ent[i].size, err, errn)) goto out;
+    }
+    {
+        char folder[300];
+        snprintf(folder, sizeof(folder), "%s", exefs_path);
+        char *sl = strrchr(folder, '/');
+        if (sl) *sl = 0;
+        fix_cross_module_branches(folder, files, nf, ent, ne, lp, nlp, changed);
     }
     {
         PfsFile keep[PFS_MAX + 16];

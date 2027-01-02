@@ -1488,6 +1488,16 @@ void lib_log_error_reports(void) {
         app_log("error report: %s from %s%s%s%s at %s", r[i].code, r[i].program[0] ? r[i].program : "?",
                 name[0] ? " (" : "", name, name[0] ? ")" : "", when);
     }
+    if (r[0].time <= seen) {
+        char when[32] = "?";
+        time_t t = (time_t)r[0].time;
+        struct tm tm;
+        if (t > 0 && localtime_r(&t, &tm)) strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &tm);
+        uint64_t id = strtoull(r[0].program, NULL, 16);
+        const char *name = id ? lib_console_name(id) : "";
+        app_log("error report latest (as before): %s from %s%s%s%s at %s", r[0].code, r[0].program[0] ? r[0].program : "?",
+                name[0] ? " (" : "", name, name[0] ? ")" : "", when);
+    }
     if (r[0].time > seen) {
         char line[32];
         snprintf(line, sizeof(line), "%lld\n", (long long)r[0].time);

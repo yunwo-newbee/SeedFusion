@@ -1,4 +1,4 @@
-# SeedFusion v1.2.0
+# SeedFusion v1.2.1
 
 **作者 / Author: Yunwo**
 
@@ -11,6 +11,8 @@ At first the internal SD card was getting fuller and fuller, but installing a ga
 That still wasn't enough capacity, so **USB mounting** was born; its biggest win is that most large games can be played as long as your external HDD / USB drive isn't terrible.
 The other small features and the file manager were made along the way once we had an external drive attached, just to make things convenient.
 
+>
+> **v1.2.1 (2027-01-02)**: fixes the save-load crash (2168-0001) of code mods on kaiHEN 1.0.0 host routes: modules before sdk are now laid out with kaiHEN's real 4K page alignment, the extra-module shift is summed dynamically from the installed files, and cross-module B/BL/ADRP/ADR/LDR instructions in mod patches are re-encoded. Tesla overlay (`.ovl`) plugins do not affect it; kaiHEN game-module plugins are picked up automatically the next time the mod is built in. Also fixes the stale NACP version so the external version updates with `APP_VERSION` (1.1.2 → 1.2.1; UI and logs match), and keeps the erpt `crash-report.txt` attachment and standin save-trace diagnostics.
 >
 > **v1.2.0 (2026-12-31)**: all cheat-related code removed from SeedFusion (built-in Cheat Engine/overlay, SFCE/.sfce parsing, /switch/seedswap/cheats scanning, cheat page, ...). Cheats moved to the standalone **NX2-Cheat** project: <https://github.com/yunwo-newbee/NX2-Cheat>. The release ships the **kaiHEN 1.0.0 USB plugin** (kaiHEN-1.0.0-nx2fork-USB-main-paths.zip, overwriting kaihen/bin/hen/main and kaihen/bin/ro/main). Previous two fixes are kept: Add Home (SD/Internal) only runs the install step when the same version is already in the library; .nup direct install to HOME no longer deletes the library copy (fixes missing icon/library entry after install); the 
 up_home.c direct fast path now needs a direct-nup-home marker. Only /switch/SeedFusion.nro is needed.

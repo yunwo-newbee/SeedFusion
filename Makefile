@@ -3,7 +3,7 @@ $(error "Please set DEVKITPRO in your environment")
 endif
 
 TARGET := SeedFusion
-APP_VERSION := 1.2.0
+APP_VERSION := 1.2.1
 VERSION := 1.14.0
 ADD_TO_HOME := 1
 EDITION_HOSTS := 0
@@ -87,7 +87,7 @@ $(BUILD)/zbic.o: source/zbic.c source/vendor/zstd-zbic/zstd.inc | $(BUILD)
 $(BUILD)/$(TARGET).elf: $(OBJS)
 	$(PREFIX)g++ $(LDFLAGS) $^ $(LIBS) -o $@
 
-$(BUILD)/$(TARGET).nacp: | $(BUILD)
+$(BUILD)/$(TARGET).nacp: Makefile | $(BUILD)
 	$(DEVKITPRO)/tools/bin/nacptool --create "SeedFusion" "Yunwo" "$(APP_VERSION)" $@
 
 $(TARGET).nro: $(BUILD)/$(TARGET).elf $(BUILD)/$(TARGET).nacp assets/icon.jpg
